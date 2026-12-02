@@ -35,13 +35,15 @@ FOOTBALL_DATA_BASE = "https://api.football-data.org/v4"
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 LIVE_FOOTBALL_API_BASE = "https://live-football-api.com/api/v1"
 REQUEST_TIMEOUT = 18
-MODEL_VERSION = "elo-dixon-coles-v8.8-pl-tuned-floor-mm-30-60-s1so"
+MODEL_VERSION = "elo-dixon-coles-v8.8-pl-tuned-v2-floor-mm-30-60-s1so"
 DIXON_COLES_RHO = -0.05
 DEFAULT_HOME_ELO_ADVANTAGE = 50.0
 DEFAULT_ELO_EXP = 0.22
 DEFAULT_ATTACK_POWER = 0.65
 DEFAULT_CALIBRATION_SHRINK = 0.22
 DEFAULT_MARKET_BLEND = 0.25
+DEFAULT_MIN_STRONG_PROB = 0.62
+DEFAULT_MODERATE_PROB = 0.55
 DEFAULT_WARMUP_MATCHES = 10
 DEFAULT_SEASON_YEAR = 2026
 MAX_GOALS = 8
@@ -52,14 +54,16 @@ MAX_GOALS = 8
 BODY_JUICE_PER_GOAL = 60.0
 GOAL_JUICE_PER_GOAL = 120.0
 
-# Dedicated tuning profile for Premier League (PL) based on 2026-27 backtest calibration
+# Dedicated tuning profile for Premier League (PL)
 LEAGUE_PROFILES: Dict[str, Dict[str, float]] = {
     "PL": {
-        "home_elo_advantage": 34.0,
-        "elo_exp": 0.12,
-        "attack_power": 0.55,
-        "calibration_shrink": 0.30,
-        "market_blend": 0.40,
+        "home_elo_advantage": 40.0,
+        "elo_exp": 0.18,
+        "attack_power": 0.60,
+        "calibration_shrink": 0.18,
+        "market_blend": 0.35,
+        "min_strong_prob": 0.58,
+        "moderate_prob": 0.52,
         "warmup_matches": 20.0,
     },
 }
@@ -327,6 +331,8 @@ def get_league_profile(comp_code: str) -> Dict[str, float]:
         "attack_power": DEFAULT_ATTACK_POWER,
         "calibration_shrink": DEFAULT_CALIBRATION_SHRINK,
         "market_blend": DEFAULT_MARKET_BLEND,
+        "min_strong_prob": DEFAULT_MIN_STRONG_PROB,
+        "moderate_prob": DEFAULT_MODERATE_PROB,
         "warmup_matches": float(DEFAULT_WARMUP_MATCHES),
     }
     override = LEAGUE_PROFILES.get(comp_code) or {}
@@ -540,10 +546,7 @@ def derive_model_myanmar_lines(
     expected_gd: float,
     expected_total_goals: float,
 ) -> Dict[str, Any]:
-    """Derive Floor Whole-Number Model Implied Myanmar Body Line (±30) & Goal Line (±60):
-    - Favorite team is always chosen from the higher win-probability side (home_win_prob vs away_win_prob).
-    - Whole line always takes the lower integer (floor) and shifts remaining fraction into juice.
-    """
+    """Derive Floor Whole-Number Model Implied Myanmar Body Line (±30) & Goal Line (±60)."""
     fav_side = "home" if home_win_prob >= away_win_prob else "away"
     fav_team = home_name if fav_side == "home" else away_name
     fav_short = short_team_label(fav_team)
@@ -1532,6 +1535,7 @@ def predict_match(
     injury_penalty_away: float = 0.0,
     calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK,
     elo_exp: float = DEFAULT_ELO_EXP,
+    min_strong_prob: float = DEFAULT_MIN_STRONG_PROB,
 ) -> Dict[str, Any]:
     h_key, a_key = normalize_team(home_name), normalize_team(away_name)
     elo_map = ratings_data["elo"]
@@ -1679,8 +1683,8 @@ def predict_match(
         expected_total_goals=expected_total_goals,
     )
 
-    is_s1 = (home_win >= draw) and (home_win >= away_win) and (home_win >= 0.62)
-    is_so = over25 >= 0.62
+    is_s1 = (home_win >= draw) and (home_win >= away_win) and (home_win >= min_strong_prob)
+    is_so = over25 >= min_strong_prob
 
     return {
         "home_elo": h_elo,
@@ -1712,18 +1716,26 @@ def predict_match(
     }
 
 
-def _rate_tier_label(prob: float, min_strong_prob: float = 0.62) -> str:
+def _rate_tier_label(
+    prob: float,
+    min_strong_prob: float = DEFAULT_MIN_STRONG_PROB,
+    moderate_prob: float = DEFAULT_MODERATE_PROB,
+) -> str:
     if prob >= min_strong_prob:
         return "Strong"
-    if prob >= 0.55:
+    if prob >= moderate_prob:
         return "Moderate"
     return "Weak"
 
 
-def _pick_status_tag(prob: float, min_strong_prob: float) -> str:
+def _pick_status_tag(
+    prob: float,
+    min_strong_prob: float,
+    moderate_prob: float = DEFAULT_MODERATE_PROB,
+) -> str:
     if prob >= min_strong_prob:
         return "Strong"
-    if prob >= 0.55:
+    if prob >= moderate_prob:
         return "Moderate"
     return "Skip"
 
@@ -1742,7 +1754,8 @@ def run_auto_backtest(
     finished_matches: List[Dict[str, Any]],
     attack_power: float = DEFAULT_ATTACK_POWER,
     warmup_matches: int = DEFAULT_WARMUP_MATCHES,
-    min_strong_prob: float = 0.62,
+    min_strong_prob: float = DEFAULT_MIN_STRONG_PROB,
+    moderate_prob: float = DEFAULT_MODERATE_PROB,
     calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK,
     home_elo_advantage: float = DEFAULT_HOME_ELO_ADVANTAGE,
     elo_exp: float = DEFAULT_ELO_EXP,
@@ -1834,6 +1847,7 @@ def run_auto_backtest(
             ratings_snapshot,
             calibration_shrink=calibration_shrink,
             elo_exp=elo_exp,
+            min_strong_prob=min_strong_prob,
         )
         p = pred["probabilities"]
         est_mm = pred["implied_myanmar"]
@@ -1878,7 +1892,7 @@ def run_auto_backtest(
                 strong_2_n += 1
                 if res_ok:
                     strong_2_hits += 1
-        elif pred_res_prob >= 0.55:
+        elif pred_res_prob >= moderate_prob:
             mod_1x2_n += 1
             if res_ok:
                 mod_1x2_hits += 1
@@ -1904,7 +1918,7 @@ def run_auto_backtest(
                 strong_gd_hits += 1
             elif body_payout <= -0.1:
                 strong_gd_n += 1
-        elif gd_rate >= 0.55:
+        elif gd_rate >= moderate_prob:
             if body_payout >= 0.1:
                 mod_gd_n += 1
                 mod_gd_hits += 1
@@ -1933,7 +1947,7 @@ def run_auto_backtest(
                 strong_u_n += 1
                 if ou_ok:
                     strong_u_hits += 1
-        elif pred_ou_prob >= 0.55:
+        elif pred_ou_prob >= moderate_prob:
             mod_ou_n += 1
             if ou_ok:
                 mod_ou_hits += 1
@@ -1966,7 +1980,7 @@ def run_auto_backtest(
                 strong_xg_n += 1
                 if xg_hit_flag:
                     strong_xg_hits += 1
-            elif xg_rate >= 0.55:
+            elif xg_rate >= moderate_prob:
                 mod_xg_n += 1
                 if xg_hit_flag:
                     mod_xg_hits += 1
@@ -1985,9 +1999,9 @@ def run_auto_backtest(
         top_pred_hits.append(top_hit)
 
         best_prob = max(pred_res_prob, pred_ou_prob)
-        status_tag = _pick_status_tag(best_prob, min_strong_prob)
-        res_cell = f"Skip ({pred_res} {pred_res_prob*100:.0f}%)" if pred_res_prob < 0.55 else f"{pred_res} ({pred_res_prob*100:.0f}%)"
-        ou_cell = f"Skip ({pred_ou} {pred_ou_prob*100:.0f}%)" if pred_ou_prob < 0.55 else f"{pred_ou} ({pred_ou_prob*100:.0f}%)"
+        status_tag = _pick_status_tag(best_prob, min_strong_prob, moderate_prob=moderate_prob)
+        res_cell = f"Skip ({pred_res} {pred_res_prob*100:.0f}%)" if pred_res_prob < moderate_prob else f"{pred_res} ({pred_res_prob*100:.0f}%)"
+        ou_cell = f"Skip ({pred_ou} {pred_ou_prob*100:.0f}%)" if pred_ou_prob < moderate_prob else f"{pred_ou} ({pred_ou_prob*100:.0f}%)"
 
         rows.append({
             "MD": f"MD {md_num}",
@@ -1996,9 +2010,9 @@ def run_auto_backtest(
             "Est. MM Odds": f"{est_mm['fav_short']} {est_mm['body_token']} (Ref:{format_ref_line(est_mm['raw_body_line'])}) / {est_mm['goal_token']} (Ref:{format_ref_line(est_mm['raw_goal_line'])})",
             "Status": status_tag,
             "1X2 Pick": res_cell,
-            "1X2": "⏭️" if pred_res_prob < 0.55 else ("✅" if res_ok else "❌"),
+            "1X2": "⏭️" if pred_res_prob < moderate_prob else ("✅" if res_ok else "❌"),
             "O/U Pick": ou_cell,
-            "O/U": "⏭️" if pred_ou_prob < 0.55 else ("✅" if ou_ok else "❌"),
+            "O/U": "⏭️" if pred_ou_prob < moderate_prob else ("✅" if ou_ok else "❌"),
             "Top Score": f"{top_exact} {'✅' if exact_ok else '❌'}",
         })
 
@@ -2058,16 +2072,26 @@ def run_auto_backtest(
 # -----------------------------
 
 
-def _confidence_tier(prob: float, min_strong_prob: float) -> str:
+def _confidence_tier(
+    prob: float,
+    min_strong_prob: float = DEFAULT_MIN_STRONG_PROB,
+    moderate_prob: float = DEFAULT_MODERATE_PROB,
+) -> str:
     if prob >= min_strong_prob:
         return "Strong PICK (ခိုင်မာသော ရွေးချယ်မှု)"
-    if prob >= 0.55:
+    if prob >= moderate_prob:
         return "Moderate / CAUTION (သတိထား ရွေးချယ်ရန်)"
     return "Skip / NO BET (ဖြစ်နိုင်ခြေနည်း — ကျော်သင့်သည်)"
 
 
-def _pick_score(prob: float, vb: Optional[Dict[str, Any]], odds_fetched: bool, min_strong_prob: float) -> float:
-    if prob < 0.55:
+def _pick_score(
+    prob: float,
+    vb: Optional[Dict[str, Any]],
+    odds_fetched: bool,
+    min_strong_prob: float = DEFAULT_MIN_STRONG_PROB,
+    moderate_prob: float = DEFAULT_MODERATE_PROB,
+) -> float:
+    if prob < moderate_prob:
         return prob * 40.0 - 25.0
     score = prob * 100.0
     if prob >= min_strong_prob:
@@ -2100,7 +2124,8 @@ def build_detailed_burmese_analysis(
     team_news_summary: Dict[str, Any],
     odds_fetched: bool,
     live_fetched: bool,
-    min_strong_prob: float = 0.62,
+    min_strong_prob: float = DEFAULT_MIN_STRONG_PROB,
+    moderate_prob: float = DEFAULT_MODERATE_PROB,
 ) -> str:
     p = model["probabilities"]
     gd = model["expected_gd"]
@@ -2113,8 +2138,8 @@ def build_detailed_burmese_analysis(
 
     vb_by_key = {row["key"]: row for row in value_bets}
 
-    home_score = _pick_score(p["home_win"], vb_by_key.get("home"), odds_fetched, min_strong_prob)
-    away_score = _pick_score(p["away_win"], vb_by_key.get("away"), odds_fetched, min_strong_prob)
+    home_score = _pick_score(p["home_win"], vb_by_key.get("home"), odds_fetched, min_strong_prob, moderate_prob)
+    away_score = _pick_score(p["away_win"], vb_by_key.get("away"), odds_fetched, min_strong_prob, moderate_prob)
     if home_score >= away_score:
         best_team_label = f"အိမ်ကွင်းအသင်း ({home_name})"
         best_team_prob = p["home_win"]
@@ -2124,8 +2149,8 @@ def build_detailed_burmese_analysis(
         best_team_prob = p["away_win"]
         best_team_vb = vb_by_key.get("away")
 
-    over_score = _pick_score(p["over25"], vb_by_key.get("over25"), odds_fetched, min_strong_prob)
-    under_score = _pick_score(p["under25"], vb_by_key.get("under25"), odds_fetched, min_strong_prob)
+    over_score = _pick_score(p["over25"], vb_by_key.get("over25"), odds_fetched, min_strong_prob, moderate_prob)
+    under_score = _pick_score(p["under25"], vb_by_key.get("under25"), odds_fetched, min_strong_prob, moderate_prob)
     if over_score >= under_score:
         best_ou_label = "ဂိုးပေါင်းအပေါ် (Over 2.5 goals)"
         best_ou_prob = p["over25"]
@@ -2143,15 +2168,15 @@ def build_detailed_burmese_analysis(
 
     lines: List[str] = ["### အသေးစိတ် သုံးသပ်ချက်", ""]
 
-    if best_overall_prob < 0.55:
+    if best_overall_prob < moderate_prob:
         lines.append("၁။ **အရွေးချယ်သင့်ဆုံး — Skip / NO BET (ရှင်းလင်းသော အသာစီးမရှိသေးပါ):**")
         lines.append(
-            f"* ဤပွဲတွင် မည်သည့်ရွေးချယ်မှုမှ ဖြစ်နိုင်ခြေ **55% အထက်** မရောက်ရှိသေးဘဲ "
+            f"* ဤပွဲတွင် မည်သည့်ရွေးချယ်မှုမှ ဖြစ်နိုင်ခြေ **{moderate_prob * 100:.0f}% အထက်** မရောက်ရှိသေးဘဲ "
             f"ခန့်မှန်းဂိုးစုစုပေါင်းမှာ **{total_xg:.2f} ဂိုး** (အိမ်ကွင်း **{lam_h:.2f}** / အဝေးကွင်း **{lam_a:.2f}**) ဖြစ်ပါသည်။"
         )
         lines.append("* အမှားနှုန်း လျှော့ချရန် အတင်းမရွေးဘဲ **Skip** လုပ်သင့်သော ပွဲအဖြစ် သတ်မှတ်ပါသည်။")
     else:
-        tier_txt = _confidence_tier(best_overall_prob, min_strong_prob)
+        tier_txt = _confidence_tier(best_overall_prob, min_strong_prob, moderate_prob)
         lines.append(f"၁။ **အရွေးချယ်သင့်ဆုံး - {best_overall_label} [{tier_txt}]:**")
         d1 = (
             f"ရွေးချယ်မှု၏ Calibrated Model ဖြစ်နိုင်ခြေမှာ **{best_overall_prob * 100:.1f}%** ရှိပြီး "
@@ -2178,7 +2203,7 @@ def build_detailed_burmese_analysis(
 
     home_2p = p["home_2plus_goals"] * 100.0
     away_2p = p["away_2plus_goals"] * 100.0
-    gd_tier = _rate_tier_label(gd_rate, min_strong_prob)
+    gd_tier = _rate_tier_label(gd_rate, min_strong_prob, moderate_prob)
     body_fit = myanmar_bundle["body_fit"]
     body_verdict = _fit_verdict_text(body_fit["profit_prob"], body_fit["expected_payout"])
 
@@ -2201,7 +2226,7 @@ def build_detailed_burmese_analysis(
             vb_parts.append(f"အဝေးကွင်း Odds {a_vb['Best odds']:.2f} / EV {(a_vb['Expected value'] or 0)*100:+.1f}%")
         lines.append(f"* **Value Bet Finder (1X2):** {' | '.join(vb_parts)} ဖြစ်ပါသည်။")
 
-    team_tier = _confidence_tier(best_team_prob, min_strong_prob)
+    team_tier = _confidence_tier(best_team_prob, min_strong_prob, moderate_prob)
     team_extra = ""
     if odds_fetched and best_team_vb:
         team_extra = f" (Odds {best_team_vb['Best odds']:.2f}, EV {(best_team_vb['Expected value'] or 0)*100:+.1f}%)"
@@ -2216,7 +2241,7 @@ def build_detailed_burmese_analysis(
 
     lines.append("")
 
-    xg_tier = _rate_tier_label(xg_rate, min_strong_prob)
+    xg_tier = _rate_tier_label(xg_rate, min_strong_prob, moderate_prob)
     goal_fit = myanmar_bundle["goal_fit"]
     goal_verdict = _fit_verdict_text(goal_fit["profit_prob"], goal_fit["expected_payout"])
     ou_side_mm = "ဂိုးပေါင်းအပေါ် (Over)" if myanmar_bundle["ou_side"] == "over" else "ဂိုးပေါင်းအောက် (Under)"
@@ -2233,7 +2258,7 @@ def build_detailed_burmese_analysis(
             under_txt += f" (Best Odds {u_vb['Best odds']:.2f}, EV {(u_vb['Expected value'] or 0)*100:+.1f}%)"
     lines.append(f"* {over_txt} နှင့် {under_txt} ရှိပြီး မျှော်မှန်းဂိုးစုစုပေါင်းမှာ **{total_xg:.2f} ဂိုး** ဖြစ်ပါသည်။")
 
-    ou_tier = _confidence_tier(best_ou_prob, min_strong_prob)
+    ou_tier = _confidence_tier(best_ou_prob, min_strong_prob, moderate_prob)
     ou_extra = ""
     if odds_fetched and best_ou_vb:
         ou_extra = f" (Odds {best_ou_vb['Best odds']:.2f}, EV {(best_ou_vb['Expected value'] or 0)*100:+.1f}%)"
@@ -2289,7 +2314,7 @@ def build_detailed_burmese_analysis(
 
 def main() -> None:
     st.title("⚽ Football Prediction Dashboard V8.8")
-    st.caption(f"Model: `{MODEL_VERSION}` • PL Dedicated Tuning + Floor Whole-Number Myanmar Odds (±30/±60) + Ref Tag")
+    st.caption(f"Model: `{MODEL_VERSION}` • PL Dedicated Tuning v2 + Floor Whole-Number Myanmar Odds (±30/±60) + Ref Tag")
 
     with st.sidebar:
         st.header("🔑 API Keys")
@@ -2303,8 +2328,8 @@ def main() -> None:
         profile = get_league_profile(comp_code)
         if comp_code == "PL":
             st.success(
-                "🏴󠁧󠁢󠁥󠁮󠁧󠁿 **PL Dedicated Tuning Active:** Home Elo Adv `34`, Elo Exp `0.12`, "
-                "Attack Pow `0.55`, Shrink `0.30`, Blend `0.40`, Warmup `20`"
+                "🏴󠁧󠁢󠁥󠁮󠁧󠁿 **PL Dedicated Tuning Active:** Home Elo Adv `40`, Elo Exp `0.18`, "
+                "Attack Pow `0.60`, Shrink `0.18`, Strong `0.58` / Mod `0.52`, Warmup `20`"
             )
 
         season_year = st.selectbox(
@@ -2334,13 +2359,14 @@ def main() -> None:
         )
 
         st.header("⚙️ Model & Calibration")
-        league_key = f"league_tuned_{comp_code}"
         if st.session_state.get("active_comp_code") != comp_code:
             st.session_state["active_comp_code"] = comp_code
             st.session_state[f"atk_{comp_code}"] = float(profile["attack_power"])
             st.session_state[f"shr_{comp_code}"] = float(profile["calibration_shrink"])
             st.session_state[f"bld_{comp_code}"] = float(profile["market_blend"])
             st.session_state[f"elo_exp_{comp_code}"] = float(profile["elo_exp"])
+            st.session_state[f"strong_{comp_code}"] = float(profile["min_strong_prob"])
+            st.session_state[f"mod_{comp_code}"] = float(profile["moderate_prob"])
             st.session_state[f"warm_{comp_code}"] = int(profile["warmup_matches"])
 
         attack_power = st.slider(
@@ -2375,7 +2401,25 @@ def main() -> None:
             step=0.05,
             key=f"slider_bld_{comp_code}",
         )
-        min_strong_prob = st.slider("Strong pick min probability", 0.55, 0.75, 0.62, 0.01)
+        min_strong_prob = st.slider(
+            "Strong pick min probability",
+            0.55,
+            0.75,
+            value=float(st.session_state.get(f"strong_{comp_code}", profile["min_strong_prob"])),
+            step=0.01,
+            key=f"slider_strong_{comp_code}",
+        )
+        moderate_prob = st.slider(
+            "Moderate pick min probability",
+            0.48,
+            0.65,
+            value=float(st.session_state.get(f"mod_{comp_code}", profile["moderate_prob"])),
+            step=0.01,
+            key=f"slider_mod_{comp_code}",
+        )
+        if moderate_prob >= min_strong_prob:
+            moderate_prob = round(min_strong_prob - 0.04, 2)
+
         home_tac = st.slider("Home tactical/motivation adj", -3.0, 3.0, 0.0, 0.5)
         away_tac = st.slider("Away tactical/motivation adj", -3.0, 3.0, 0.0, 0.5)
         inj_pen_h = st.slider("Extra home injury penalty", 0.0, 0.35, 0.0, 0.02)
@@ -2443,6 +2487,7 @@ def main() -> None:
             injury_penalty_away=inj_pen_a,
             calibration_shrink=calibration_shrink,
             elo_exp=elo_exp,
+            min_strong_prob=min_strong_prob,
         )
         p_pre = pre_pred["probabilities"]
         is_s1_m = (p_pre["home_win"] >= p_pre["draw"]) and (p_pre["home_win"] >= p_pre["away_win"]) and (p_pre["home_win"] >= min_strong_prob)
@@ -2577,6 +2622,7 @@ def main() -> None:
         injury_penalty_away=effective_inj_a,
         calibration_shrink=calibration_shrink,
         elo_exp=elo_exp,
+        min_strong_prob=min_strong_prob,
     )
     myanmar_bundle = resolve_myanmar_odds_bundle(
         odds_parsed=odds_parsed,
@@ -2591,6 +2637,7 @@ def main() -> None:
         attack_power=attack_power,
         warmup_matches=warmup_matches,
         min_strong_prob=min_strong_prob,
+        moderate_prob=moderate_prob,
         calibration_shrink=calibration_shrink,
         home_elo_advantage=home_elo_adv,
         elo_exp=elo_exp,
@@ -2639,6 +2686,7 @@ def main() -> None:
         odds_fetched=odds_fetched,
         live_fetched=live_fetched,
         min_strong_prob=min_strong_prob,
+        moderate_prob=moderate_prob,
     )
     render_colored_markdown(analysis_md)
 
