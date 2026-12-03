@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-"""Professional Football Prediction Dashboard V8.9
-(PL Advanced Calibration + Walk-Forward + Floor Whole-Number Myanmar Odds ±30/±60 + Ref Tag + MMT S1+SO Filter)
+"""Professional Football Prediction Dashboard V9.0
+(PL Advanced Calibration + Walk-Forward + Floor Whole-Number Myanmar Odds ±30/±60 + Real Line Fit Filters + MMT S1+SO)
 
 Providers:
 - football-data.org v4: fixtures, finished results (Matchday 1+), standings
@@ -23,7 +23,7 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="Football Prediction Dashboard V8.9",
+    page_title="Football Prediction Dashboard V9.0",
     page_icon="⚽",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -35,7 +35,7 @@ FOOTBALL_DATA_BASE = "https://api.football-data.org/v4"
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 LIVE_FOOTBALL_API_BASE = "https://live-football-api.com/api/v1"
 REQUEST_TIMEOUT = 18
-MODEL_VERSION = "elo-dixon-coles-v8.9-calibrated-matrix-walkforward"
+MODEL_VERSION = "elo-dixon-coles-v9.0-real-line-fit-walkforward"
 DIXON_COLES_RHO = -0.05
 DEFAULT_HOME_ELO_ADVANTAGE = 50.0
 DEFAULT_ELO_EXP = 0.22
@@ -500,7 +500,7 @@ def http_json(
 
 
 # -----------------------------
-# Floor Whole-Number Myanmar Odds (±30 Body / ±60 Goal) + Ref Tag Helpers
+# Floor Whole-Number Myanmar Odds (±30 Body / ±60 Goal) + Real Line Fit Filters
 # -----------------------------
 
 
@@ -695,8 +695,9 @@ def compute_matrix_handicap_fit(
     body_line: int,
     body_juice: int,
 ) -> Dict[str, float]:
-    """Compute win/profit probability (+0.1 to +100) and expected payout % from score matrix."""
+    """Compute win/profit probability (+0.1 to +100), full cover probability, and expected payout %."""
     profit_prob = 0.0
+    full_cover_prob = 0.0
     loss_prob = 0.0
     push_prob = 0.0
     exp_payout = 0.0
@@ -707,6 +708,8 @@ def compute_matrix_handicap_fit(
             gd_fav = (i - j) if fav_side == "home" else (j - i)
             payout = evaluate_asian_handicap_payout(gd_fav, body_line, body_juice)
             exp_payout += prob * payout
+            if gd_fav > body_line:
+                full_cover_prob += prob
             if payout >= 0.1:
                 profit_prob += prob
             elif payout <= -0.1:
@@ -716,6 +719,7 @@ def compute_matrix_handicap_fit(
 
     return {
         "profit_prob": profit_prob,
+        "full_cover_prob": full_cover_prob,
         "loss_prob": loss_prob,
         "push_prob": push_prob,
         "expected_payout": exp_payout,
@@ -728,8 +732,9 @@ def compute_matrix_totals_fit(
     goal_juice: int,
     side: str = "over",
 ) -> Dict[str, float]:
-    """Compute win/profit probability (+0.1 to +100) and expected payout % for Over/Under goal line."""
+    """Compute win/profit probability (+0.1 to +100), full cover probability, and expected payout %."""
     profit_prob = 0.0
+    full_cover_prob = 0.0
     loss_prob = 0.0
     push_prob = 0.0
     exp_payout = 0.0
@@ -737,8 +742,11 @@ def compute_matrix_totals_fit(
     for i in range(MAX_GOALS):
         for j in range(MAX_GOALS):
             prob = float(matrix[i, j])
-            payout = evaluate_totals_payout(float(i + j), goal_line, goal_juice, side=side)
+            tot = i + j
+            payout = evaluate_totals_payout(float(tot), goal_line, goal_juice, side=side)
             exp_payout += prob * payout
+            if (side == "over" and tot > goal_line) or (side == "under" and tot < goal_line):
+                full_cover_prob += prob
             if payout >= 0.1:
                 profit_prob += prob
             elif payout <= -0.1:
@@ -748,9 +756,136 @@ def compute_matrix_totals_fit(
 
     return {
         "profit_prob": profit_prob,
+        "full_cover_prob": full_cover_prob,
         "loss_prob": loss_prob,
         "push_prob": push_prob,
         "expected_payout": exp_payout,
+    }
+
+
+def evaluate_real_body_line_filter(
+    fav_side: str,
+    fav_win_prob: float,
+    expected_gd: float,
+    body_line: int,
+    body_juice: int,
+    body_fit: Dict[str, float],
+    win_by_2plus_prob: float,
+    min_strong_prob: float = 0.62,
+) -> Dict[str, Any]:
+    """Filter Body/Handicap picks against actual whole-number line (e.g. line=1 needs 2+ goal margin for full win)."""
+    profit_prob = float(body_fit.get("profit_prob", 0.0))
+    full_cover = float(body_fit.get("full_cover_prob", 0.0))
+    exp_payout = float(body_fit.get("expected_payout", -100.0))
+    fav_exp_gd = expected_gd if fav_side == "home" else -expected_gd
+    margin_gap = fav_exp_gd - float(body_line)
+
+    if body_line >= 1 and profit_prob < 0.45:
+        status = "Skip"
+        reason = (
+            f"ဘော်ဒီကြေး {format_myanmar_odds_token(body_line, body_juice)} ဖြစ်၍ ၁ ဂိုးပြတ်ရုံနှင့် မစားနိုင်ပါ "
+            f"(အမြတ်ရနိုင်ခြေ {profit_prob*100:.1f}%, အပြည့်စားနိုင်ခြေ {full_cover*100:.1f}%, 2+ ဂိုးပြတ်နိုင်ခြေ {win_by_2plus_prob*100:.1f}%, Exp GD {fav_exp_gd:+.2f})"
+        )
+    elif profit_prob >= min_strong_prob and exp_payout > 2.5 and margin_gap >= 0.10:
+        status = "Strong"
+        reason = (
+            f"ဘော်ဒီကြေး {format_myanmar_odds_token(body_line, body_juice)} ကို ကျော်ဖြတ်နိုင်ခြေ ခိုင်မာသည် "
+            f"(အမြတ်ရနိုင်ခြေ {profit_prob*100:.1f}%, အပြည့်စား {full_cover*100:.1f}%, Exp Payout {exp_payout:+.1f}%)"
+        )
+    elif profit_prob >= 0.48 and exp_payout >= -3.0:
+        status = "Moderate"
+        reason = (
+            f"ဘော်ဒီကြေး {format_myanmar_odds_token(body_line, body_juice)} အတွက် အသင့်အတင့် "
+            f"(အမြတ်ရနိုင်ခြေ {profit_prob*100:.1f}%, 2+ ဂိုးပြတ်နိုင်ခြေ {win_by_2plus_prob*100:.1f}%)"
+        )
+    else:
+        status = "Skip"
+        reason = (
+            f"Win ({fav_win_prob*100:.1f}%) ရှိသော်လည်း ဘော်ဒီကြေး {format_myanmar_odds_token(body_line, body_juice)} နှင့် တွက်ခြေမကိုက်ပါ "
+            f"(အမြတ်ရနိုင်ခြေ {profit_prob*100:.1f}%)"
+        )
+
+    return {
+        "status": status,
+        "profit_prob": profit_prob,
+        "full_cover_prob": full_cover,
+        "exp_payout": exp_payout,
+        "margin_gap": margin_gap,
+        "win_by_2plus_prob": win_by_2plus_prob,
+        "reason": reason,
+    }
+
+
+def evaluate_real_goal_line_filter(
+    p_over25: float,
+    p_under25: float,
+    expected_total_goals: float,
+    goal_line: int,
+    goal_juice: int,
+    goal_fit: Dict[str, float],
+    ou_side: str = "over",
+    min_strong_prob: float = 0.62,
+) -> Dict[str, Any]:
+    """Filter Totals picks against the actual whole-number goal line (e.g. line=4 needs 5+ goals for full Over win)."""
+    profit_prob = float(goal_fit.get("profit_prob", 0.0))
+    full_cover = float(goal_fit.get("full_cover_prob", 0.0))
+    exp_payout = float(goal_fit.get("expected_payout", -100.0))
+    token = format_myanmar_odds_token(goal_line, goal_juice)
+
+    if ou_side == "over":
+        line_gap = expected_total_goals - float(goal_line)
+        if goal_line >= 4 and profit_prob < 0.45:
+            status = "Skip"
+            reason = (
+                f"Over 2.5 ({p_over25*100:.1f}%) ရှိသော်လည်း ဂိုးပေါင်းကြေး {token} ဖြစ်နေ၍ ၃ ဂိုးရရုံနှင့် ရှုံးနိုင်ပါသည် "
+                f"(အမြတ်ရနိုင်ခြေ {profit_prob*100:.1f}%, အပြည့်စား {full_cover*100:.1f}%, Exp xG {expected_total_goals:.2f})"
+            )
+        elif profit_prob >= min_strong_prob and exp_payout > 2.5 and line_gap >= 0.10:
+            status = "Strong"
+            reason = (
+                f"ဂိုးပေါင်းကြေး {token} (Over) ကို ကျော်နိုင်ခြေ ခိုင်မာသည် "
+                f"(အမြတ်ရနိုင်ခြေ {profit_prob*100:.1f}%, အပြည့်စား {full_cover*100:.1f}%, Exp Payout {exp_payout:+.1f}%)"
+            )
+        elif profit_prob >= 0.48 and exp_payout >= -3.0:
+            status = "Moderate"
+            reason = (
+                f"ဂိုးပေါင်းကြေး {token} (Over) အတွက် အသင့်အတင့် "
+                f"(အမြတ်ရနိုင်ခြေ {profit_prob*100:.1f}%, Exp Payout {exp_payout:+.1f}%)"
+            )
+        else:
+            status = "Skip"
+            reason = (
+                f"Over 2.5 ({p_over25*100:.1f}%) ရှိသော်လည်း ဂိုးပေါင်းကြေး {token} နှင့် တွက်ခြေမကိုက်ပါ "
+                f"(အမြတ်ရနိုင်ခြေ {profit_prob*100:.1f}%)"
+            )
+    else:
+        line_gap = float(goal_line) - expected_total_goals
+        if profit_prob >= min_strong_prob and exp_payout > 2.5 and line_gap >= 0.10:
+            status = "Strong"
+            reason = (
+                f"ဂိုးပေါင်းကြေး {token} (Under) အတွက် ခိုင်မာသည် "
+                f"(အမြတ်ရနိုင်ခြေ {profit_prob*100:.1f}%, အပြည့်စား {full_cover*100:.1f}%, Exp Payout {exp_payout:+.1f}%)"
+            )
+        elif profit_prob >= 0.48 and exp_payout >= -3.0:
+            status = "Moderate"
+            reason = (
+                f"ဂိုးပေါင်းကြေး {token} (Under) အတွက် အသင့်အတင့် "
+                f"(အမြတ်ရနိုင်ခြေ {profit_prob*100:.1f}%, Exp Payout {exp_payout:+.1f}%)"
+            )
+        else:
+            status = "Skip"
+            reason = (
+                f"Under 2.5 ({p_under25*100:.1f}%) ရှိသော်လည်း ဂိုးပေါင်းကြေး {token} နှင့် တွက်ခြေမကိုက်ပါ "
+                f"(အမြတ်ရနိုင်ခြေ {profit_prob*100:.1f}%)"
+            )
+
+    return {
+        "status": status,
+        "profit_prob": profit_prob,
+        "full_cover_prob": full_cover,
+        "exp_payout": exp_payout,
+        "line_gap": line_gap,
+        "reason": reason,
     }
 
 
@@ -991,8 +1126,9 @@ def resolve_myanmar_odds_bundle(
     home_name: str,
     away_name: str,
     odds_fetched: bool,
+    min_strong_prob: float = 0.62,
 ) -> Dict[str, Any]:
-    """Build Floor Whole-Number Myanmar Body Line (±30) & Goal Line (±60) with (Ref: ...) tags."""
+    """Build Floor Whole-Number Myanmar Body Line (±30) & Goal Line (±60) with Real Line Fit Evaluation."""
     est = model["implied_myanmar"]
     p = model["probabilities"]
     fav_side = "home" if p["home_win"] >= p["away_win"] else "away"
@@ -1098,6 +1234,29 @@ def resolve_myanmar_odds_bundle(
     ou_side = "over" if p["over25"] >= p["under25"] else "under"
     goal_fit = compute_matrix_totals_fit(matrix, goal_line=goal_line, goal_juice=goal_juice, side=ou_side)
 
+    fav_win_prob = p["home_win"] if fav_side == "home" else p["away_win"]
+    win_by_2plus = p["home_win_by_2plus"] if fav_side == "home" else p["away_win_by_2plus"]
+    body_filter = evaluate_real_body_line_filter(
+        fav_side=fav_side,
+        fav_win_prob=fav_win_prob,
+        expected_gd=model["expected_gd"],
+        body_line=body_line,
+        body_juice=body_juice,
+        body_fit=body_fit,
+        win_by_2plus_prob=win_by_2plus,
+        min_strong_prob=min_strong_prob,
+    )
+    goal_filter = evaluate_real_goal_line_filter(
+        p_over25=p["over25"],
+        p_under25=p["under25"],
+        expected_total_goals=model["expected_total_goals"],
+        goal_line=goal_line,
+        goal_juice=goal_juice,
+        goal_fit=goal_fit,
+        ou_side=ou_side,
+        min_strong_prob=min_strong_prob,
+    )
+
     return {
         "body_source": body_source,
         "fav_side": fav_side,
@@ -1110,6 +1269,7 @@ def resolve_myanmar_odds_bundle(
         "body_display": body_display,
         "body_bookmakers": body_bookmakers,
         "body_fit": body_fit,
+        "body_filter": body_filter,
         "goal_source": goal_source,
         "raw_goal_line": raw_goal_line,
         "goal_line": goal_line,
@@ -1118,6 +1278,7 @@ def resolve_myanmar_odds_bundle(
         "goal_display": goal_display,
         "goal_bookmakers": goal_bookmakers,
         "goal_fit": goal_fit,
+        "goal_filter": goal_filter,
         "ou_side": ou_side,
         "est": est,
     }
@@ -1577,7 +1738,7 @@ def _compute_gd_and_xg_rates(
 
 
 # -----------------------------
-# V8.9 Calibration utilities
+# V9.0 Calibration utilities
 # -----------------------------
 
 
@@ -1770,31 +1931,11 @@ def predict_match(
     raw_away = float(np.sum(np.triu(matrix, 1)))
 
     raw_over25 = 0.0
-    raw_under25 = 0.0
-    home_2plus_goals = 0.0
-    away_2plus_goals = 0.0
-    tight_score_prob = 0.0
-    score_list: List[Tuple[str, float]] = []
-
     for i in range(MAX_GOALS):
         for j in range(MAX_GOALS):
-            prob = float(matrix[i, j])
-            score_str = f"{i}-{j}"
-            score_list.append((score_str, prob))
-            if score_str in {"1-1", "1-0", "0-1"}:
-                tight_score_prob += prob
             if i + j >= 3:
-                raw_over25 += prob
-            else:
-                raw_under25 += prob
-            if i >= 2:
-                home_2plus_goals += prob
-            if j >= 2:
-                away_2plus_goals += prob
+                raw_over25 += float(matrix[i, j])
 
-    score_list.sort(key=lambda x: x[1], reverse=True)
-
-    # Apply separately fitted temperature calibration, legacy prior shrink and optional market blend.
     t1 = float((calibrator or {}).get("temperature_1x2", 1.0))
     tou = float((calibrator or {}).get("temperature_ou", 1.0))
     q1 = _softmax_temperature([raw_home, raw_draw, raw_away], t1)
@@ -1818,15 +1959,20 @@ def predict_match(
         market_over = clamp(float(mkt_tot["over"]), 1e-6, 1.0 - 1e-6)
         qo = (1.0 - w) * qo + w * market_over
 
-    # Make the full score matrix agree with calibrated 1X2 and O/U marginals.
     matrix = _rake_score_matrix(matrix, q1, qo)
     home_win = float(np.sum(np.tril(matrix, -1)))
     draw = float(np.trace(matrix))
     away_win = float(np.sum(np.triu(matrix, 1)))
     over25 = float(sum(matrix[i, j] for i in range(MAX_GOALS) for j in range(MAX_GOALS) if i + j >= 3))
     under25 = 1.0 - over25
+
     home_2plus_goals = float(sum(matrix[i, j] for i in range(MAX_GOALS) for j in range(MAX_GOALS) if i >= 2))
     away_2plus_goals = float(sum(matrix[i, j] for i in range(MAX_GOALS) for j in range(MAX_GOALS) if j >= 2))
+    home_win_by_2plus = float(sum(matrix[i, j] for i in range(MAX_GOALS) for j in range(MAX_GOALS) if (i - j) >= 2))
+    away_win_by_2plus = float(sum(matrix[i, j] for i in range(MAX_GOALS) for j in range(MAX_GOALS) if (j - i) >= 2))
+    over35 = float(sum(matrix[i, j] for i in range(MAX_GOALS) for j in range(MAX_GOALS) if (i + j) >= 4))
+    over45 = float(sum(matrix[i, j] for i in range(MAX_GOALS) for j in range(MAX_GOALS) if (i + j) >= 5))
+
     score_list = [(f"{i}-{j}", float(matrix[i, j])) for i in range(MAX_GOALS) for j in range(MAX_GOALS)]
     score_list.sort(key=lambda x: x[1], reverse=True)
     tight_score_prob = sum(float(matrix[i, j]) for i, j in ((1, 1), (1, 0), (0, 1)))
@@ -1852,8 +1998,22 @@ def predict_match(
         expected_total_goals=expected_total_goals,
     )
 
+    est_body_fit = compute_matrix_handicap_fit(
+        matrix,
+        fav_side=implied_myanmar["fav_side"],
+        body_line=int(implied_myanmar["body_line"]),
+        body_juice=int(implied_myanmar["body_juice"]),
+    )
+    est_goal_fit = compute_matrix_totals_fit(
+        matrix,
+        goal_line=int(implied_myanmar["goal_line"]),
+        goal_juice=int(implied_myanmar["goal_juice"]),
+        side="over",
+    )
+
     is_s1 = (home_win >= draw) and (home_win >= away_win) and (home_win >= 0.62)
     is_so = over25 >= 0.62
+    line_fit_ok = (est_body_fit["profit_prob"] >= 0.48) and (est_goal_fit["profit_prob"] >= 0.48)
 
     return {
         "home_elo": h_elo,
@@ -1869,18 +2029,25 @@ def predict_match(
         "rest_days_a": rest_days_a,
         "score_matrix": matrix,
         "implied_myanmar": implied_myanmar,
+        "est_body_fit": est_body_fit,
+        "est_goal_fit": est_goal_fit,
         "top_scores": score_list[:5],
         "is_s1": is_s1,
         "is_so": is_so,
         "is_s1_and_so": is_s1 and is_so,
+        "is_line_fit_s1_so": is_s1 and is_so and line_fit_ok,
         "probabilities": {
             "home_win": home_win,
             "draw": draw,
             "away_win": away_win,
             "over25": over25,
             "under25": under25,
+            "over35": over35,
+            "over45": over45,
             "home_2plus_goals": home_2plus_goals,
             "away_2plus_goals": away_2plus_goals,
+            "home_win_by_2plus": home_win_by_2plus,
+            "away_win_by_2plus": away_win_by_2plus,
         },
     }
 
@@ -1891,14 +2058,6 @@ def _rate_tier_label(prob: float, min_strong_prob: float = 0.62) -> str:
     if prob >= 0.55:
         return "Moderate"
     return "Weak"
-
-
-def _pick_status_tag(prob: float, min_strong_prob: float) -> str:
-    if prob >= min_strong_prob:
-        return "Strong"
-    if prob >= 0.55:
-        return "Moderate"
-    return "Skip"
 
 
 def _safe_rate(hits: int, total: int) -> Optional[float]:
@@ -1945,7 +2104,6 @@ def run_auto_backtest(
     if remaining < 25:
         return empty
 
-    # Calibration set is strictly earlier than the final evaluation set, with at least 10 evaluation matches kept.
     max_allowed_cal = max(5, remaining - 10)
     requested_cal = int(calibration_holdout)
     cal_n = max(5, min(max_allowed_cal, requested_cal))
@@ -1953,7 +2111,6 @@ def run_auto_backtest(
     test_set = valid[warm + cal_n :]
     history = valid[:warm]
 
-    # Small chronological grid search on the calibration holdout only. Final test is untouched.
     attack_candidates = sorted(set(round(clamp(attack_power + d, 0.40, 1.00), 2) for d in (-0.10, 0.0, 0.10)))
     elo_candidates = sorted(set(round(clamp(elo_exp + d, 0.04, 0.35), 2) for d in (-0.04, 0.0, 0.04)))
     best_params = {"attack_power": float(attack_power), "elo_exp": float(elo_exp)}
@@ -2021,10 +2178,6 @@ def run_auto_backtest(
     hit1 = []
     confo = []
     hito = []
-    p1_rows = []
-    y1_rows = []
-    po_rows = []
-    yo_rows = []
     res_flags = []
     ou_flags = []
     rows = []
@@ -2053,8 +2206,6 @@ def run_auto_backtest(
         res_hits += int(res_ok)
         conf1.append(pred_res_prob)
         hit1.append(float(res_ok))
-        p1_rows.append(pvec.tolist())
-        y1_rows.append(yi)
         res_flags.append(int(res_ok))
         if pred_res_prob >= min_strong_prob:
             strong_1x2_n += 1
@@ -2082,8 +2233,6 @@ def run_auto_backtest(
         ou_hits += int(ou_ok)
         confo.append(pred_ou_prob)
         hito.append(float(ou_ok))
-        po_rows.append(float(p["over25"]))
-        yo_rows.append(int(total >= 3))
         ou_flags.append(int(ou_ok))
         if pred_ou_prob >= min_strong_prob:
             strong_ou_n += 1
@@ -2113,6 +2262,7 @@ def run_auto_backtest(
         elif gd_rate >= 0.55 and abs(body_payout) >= 0.1:
             mod_gd_n += 1
             mod_gd_hits += int(body_payout >= 0.1)
+
         xg_rate = float(pred.get("xg_pred_rate", 0.5))
         gline = int(est["goal_line"])
         gp = evaluate_totals_payout(float(total), gline, int(est["goal_juice"]), side="over")
@@ -2123,6 +2273,10 @@ def run_auto_backtest(
             elif xg_rate >= 0.55:
                 mod_xg_n += 1
                 mod_xg_hits += int(gp >= 0.1)
+
+        body_line_icon = "✅" if body_payout >= 0.1 else ("❌" if body_payout <= -0.1 else "➖")
+        goal_line_icon = "✅" if gp >= 0.1 else ("❌" if gp <= -0.1 else "➖")
+
         score = f"{hg}-{ag}"
         top = pred["top_scores"][0][0] if pred.get("top_scores") else ""
         exact = top == score
@@ -2133,6 +2287,7 @@ def run_auto_backtest(
             "Match": f"{h} vs {a}",
             "Score": score,
             "Est. MM Odds": f"{est['fav_short']} {est['body_token']} (Ref:{format_ref_line(est['raw_body_line'])}) / {est['goal_token']} (Ref:{format_ref_line(est['raw_goal_line'])})",
+            "Line Fit": f"B:{body_line_icon} G:{goal_line_icon}",
             "1X2 Pick": f"{pred_res} ({pred_res_prob*100:.0f}%)",
             "1X2": "✅" if res_ok else "❌",
             "O/U Pick": f"{pred_ou} ({pred_ou_prob*100:.0f}%)",
@@ -2309,6 +2464,11 @@ def build_detailed_burmese_analysis(
     ]
     best_overall_label, best_overall_prob, best_overall_vb, _ = max(overall_options, key=lambda x: x[3])
 
+    body_fit = myanmar_bundle["body_fit"]
+    body_filter = myanmar_bundle["body_filter"]
+    goal_fit = myanmar_bundle["goal_fit"]
+    goal_filter = myanmar_bundle["goal_filter"]
+
     lines: List[str] = ["### အသေးစိတ် သုံးသပ်ချက်", ""]
 
     if best_overall_prob < 0.55:
@@ -2344,10 +2504,9 @@ def build_detailed_burmese_analysis(
 
     lines.append("")
 
-    home_2p = p["home_2plus_goals"] * 100.0
-    away_2p = p["away_2plus_goals"] * 100.0
+    home_2p_margin = p["home_win_by_2plus"] * 100.0
+    away_2p_margin = p["away_win_by_2plus"] * 100.0
     gd_tier = _rate_tier_label(gd_rate, min_strong_prob)
-    body_fit = myanmar_bundle["body_fit"]
     body_verdict = _fit_verdict_text(body_fit["profit_prob"], body_fit["expected_payout"])
 
     lines.append(f"၂။ **1×2 ခန့်မှန်းချက် - အိမ်ကွင်း ({home_name}) vs အဝေးကွင်း ({away_name}):**")
@@ -2356,7 +2515,7 @@ def build_detailed_burmese_analysis(
         f"ခန့်မှန်းဂိုးကွာခြားချက် (**Expected Goal Difference**) က **{gd:+.2f} ဂိုး** ဖြစ်ပါသည်။"
     )
     lines.append(
-        f"* {home_name} က ၂ ဂိုးပြတ်နိုင်ခြေ **{home_2p:.1f}%** ရှိပြီး {away_name} က ၂ ဂိုးပြတ်နိုင်ခြေ **{away_2p:.1f}%** ရှိပါသည်။"
+        f"* {home_name} က ၂ ဂိုးပြတ်နှင့်အထက် နိုင်ခြေ **{home_2p_margin:.1f}%** ရှိပြီး {away_name} က ၂ ဂိုးပြတ်နှင့်အထက် နိုင်ခြေ **{away_2p_margin:.1f}%** ရှိပါသည်။"
     )
 
     h_vb = vb_by_key.get("home")
@@ -2381,11 +2540,11 @@ def build_detailed_burmese_analysis(
         f"* **Goal Difference Prediction Rate (Goal Difference မှန်ကန်နိုင်ခြေ):** **{gd_rate*100:.1f}%** — **{gd_tier}** | "
         f"မြန်မာဘော်ဒီကြေး **{myanmar_bundle['body_display']}** [{myanmar_bundle['body_source']}] အရ — **{body_verdict}**။"
     )
+    lines.append(f"* **Real Body Line Filter ({body_filter['status']}):** {body_filter['reason']}။")
 
     lines.append("")
 
     xg_tier = _rate_tier_label(xg_rate, min_strong_prob)
-    goal_fit = myanmar_bundle["goal_fit"]
     goal_verdict = _fit_verdict_text(goal_fit["profit_prob"], goal_fit["expected_payout"])
     ou_side_mm = "ဂိုးပေါင်းအပေါ် (Over)" if myanmar_bundle["ou_side"] == "over" else "ဂိုးပေါင်းအောက် (Under)"
 
@@ -2399,7 +2558,10 @@ def build_detailed_burmese_analysis(
             over_txt += f" (Best Odds {o_vb['Best odds']:.2f}, EV {(o_vb['Expected value'] or 0)*100:+.1f}%)"
         if u_vb:
             under_txt += f" (Best Odds {u_vb['Best odds']:.2f}, EV {(u_vb['Expected value'] or 0)*100:+.1f}%)"
-    lines.append(f"* {over_txt} နှင့် {under_txt} ရှိပြီး မျှော်မှန်းဂိုးစုစုပေါင်းမှာ **{total_xg:.2f} ဂိုး** ဖြစ်ပါသည်။")
+    lines.append(
+        f"* {over_txt} နှင့် {under_txt} ရှိပြီး (၄ ဂိုးနှင့်အထက် Over 3.5: **{p['over35']*100:.1f}%** / ၅ ဂိုးနှင့်အထက် Over 4.5: **{p['over45']*100:.1f}%**) "
+        f"မျှော်မှန်းဂိုးစုစုပေါင်းမှာ **{total_xg:.2f} ဂိုး** ဖြစ်ပါသည်။"
+    )
 
     ou_tier = _confidence_tier(best_ou_prob, min_strong_prob)
     ou_extra = ""
@@ -2413,6 +2575,7 @@ def build_detailed_burmese_analysis(
         f"* **Expected Goals Prediction Rate (Expected Goals မှန်ကန်နိုင်ခြေ):** **{xg_rate*100:.1f}%** — **{xg_tier}** | "
         f"မြန်မာဂိုးပေါင်းကြေး **{myanmar_bundle['goal_display']}** ({ou_side_mm}) [{myanmar_bundle['goal_source']}] အရ — **{goal_verdict}**။"
     )
+    lines.append(f"* **Real Goal Line Filter ({goal_filter['status']}):** {goal_filter['reason']}။")
 
     lines.append("")
 
@@ -2456,8 +2619,8 @@ def build_detailed_burmese_analysis(
 
 
 def main() -> None:
-    st.title("⚽ Football Prediction Dashboard V8.9")
-    st.caption(f"Model: `{MODEL_VERSION}` • Walk-Forward Calibration + Matrix Consistency + PL Parameter Search + Myanmar Odds (±30/±60)")
+    st.title("⚽ Football Prediction Dashboard V9.0")
+    st.caption(f"Model: `{MODEL_VERSION}` • Walk-Forward Calibration + Real Body/Goal Line Filters + Myanmar Odds (±30/±60)")
 
     with st.sidebar:
         st.header("🔑 API Keys")
@@ -2499,6 +2662,11 @@ def main() -> None:
             "S1 + SO စုံပွဲများသာ ပြရန် (Strong 1 & Strong O)",
             value=False,
             help="ရွေးချယ်ထားသော Session အတွင်း Strong 1 နှင့် Strong O နှစ်ခုလုံး စုံဖြစ်နေသော ပွဲများကိုသာ Priority စစ်ထုတ်ပြပါမည်။",
+        )
+        require_line_fit_s1_so = st.checkbox(
+            "S1 + SO တွင် ကြေးကိုက်ပွဲများသာ (Real Line Profit ≥ 48%)",
+            value=True,
+            help="1X2 နှင့် O/U 2.5 ပြည့်မီရုံသာမက Whole-Number ဘော်ဒီ/ဂိုးပေါင်းကြေးအရ အမြတ်ရနိုင်ခြေ 48% နှင့်အထက် ရှိမှသာ စစ်ထုတ်ပြပါမည်။",
         )
 
         st.header("⚙️ Model & Calibration")
@@ -2566,7 +2734,7 @@ def main() -> None:
             value=int(st.session_state.get(f"cal_{comp_code}", int(profile["calibration_holdout"]))),
             step=5,
             key=f"slider_cal_{comp_code}",
-            help="Warmup ပြီးနောက် Parameter grid search နှင့် Temperature scaling အတွက် သီးခြားခွဲထားမည့် Holdout ပွဲအရေအတွက် (Evaluation အတွက် အနည်းဆုံး 10 ပွဲ ကျန်ရှိစေရန် အလိုအလျောက် ကန့်သတ်ပေးပါမည်)။",
+            help="Warmup ပြီးနောက် Parameter grid search နှင့် Temperature scaling အတွက် သီးခြားခွဲထားမည့် Holdout ပွဲအရေအတွက်။",
         )
 
     league_cfg = LEAGUES[league_name]
@@ -2624,12 +2792,15 @@ def main() -> None:
         p_pre = pre_pred["probabilities"]
         is_s1_m = (p_pre["home_win"] >= p_pre["draw"]) and (p_pre["home_win"] >= p_pre["away_win"]) and (p_pre["home_win"] >= min_strong_prob)
         is_so_m = p_pre["over25"] >= min_strong_prob
+        line_fit_ok_m = (pre_pred["est_body_fit"]["profit_prob"] >= 0.48) and (pre_pred["est_goal_fit"]["profit_prob"] >= 0.48)
         pre_pred["is_s1"] = is_s1_m
         pre_pred["is_so"] = is_so_m
         pre_pred["is_s1_and_so"] = is_s1_m and is_so_m
+        pre_pred["is_line_fit_s1_so"] = is_s1_m and is_so_m and line_fit_ok_m
 
         session_candidates.append((m, pre_pred))
-        if pre_pred["is_s1_and_so"]:
+        qualifies = pre_pred["is_line_fit_s1_so"] if require_line_fit_s1_so else pre_pred["is_s1_and_so"]
+        if qualifies:
             s1_so_candidates.append((m, pre_pred))
 
     if only_s1_so:
@@ -2641,7 +2812,7 @@ def main() -> None:
         if only_s1_so:
             st.warning(
                 f"`{selected_session_label}` အတွင်း **S1 + SO စုံ** ဖြစ်နေသော ပွဲစဉ် လက်ရှိ မတွေ့ရှိပါ။ "
-                "အခြား Session ကို ပြောင်းကြည့်နိုင်ပါသည် သို့မဟုတ် `S1 + SO စုံပွဲများသာ ပြရန်` ကို ဖြုတ်ကြည့်နိုင်ပါသည်။"
+                "အခြား Session ကို ပြောင်းကြည့်နိုင်ပါသည် သို့မဟုတ် Filter Checkbox များကို ဖြုတ်ကြည့်နိုင်ပါသည်။"
             )
         else:
             st.info(f"`{selected_session_label}` အတွင်း ပွဲစဉ်များ မတွေ့ရှိပါ။")
@@ -2652,7 +2823,8 @@ def main() -> None:
             f"⭐ **Priority S1 + SO (`Strong 1` & `Strong O`) Watchlist ({len(s1_so_candidates)} ပွဲ):** "
             + " | ".join(
                 f"{m.get('homeTeam', {}).get('name')} vs {m.get('awayTeam', {}).get('name')} "
-                f"(H {pr['probabilities']['home_win']*100:.0f}% / O2.5 {pr['probabilities']['over25']*100:.0f}%)"
+                f"(H {pr['probabilities']['home_win']*100:.0f}% / O2.5 {pr['probabilities']['over25']*100:.0f}% | "
+                f"BodyFit {pr['est_body_fit']['profit_prob']*100:.0f}% / GoalFit {pr['est_goal_fit']['profit_prob']*100:.0f}%)"
                 for m, pr in s1_so_candidates
             )
         )
@@ -2663,7 +2835,14 @@ def main() -> None:
         h_n = m.get("homeTeam", {}).get("name", "Home")
         a_n = m.get("awayTeam", {}).get("name", "Away")
         dt_str = local_datetime(m.get("utcDate"))
-        badge = " ⭐ [S1+SO]" if pr.get("is_s1_and_so") else (" 🟢 [SO]" if pr.get("is_so") else "")
+        if pr.get("is_line_fit_s1_so"):
+            badge = " ⭐ [S1+SO • LineFit]"
+        elif pr.get("is_s1_and_so"):
+            badge = " ⚠️ [S1+SO • HighLine]"
+        elif pr.get("is_so"):
+            badge = " 🟢 [SO]"
+        else:
+            badge = ""
         lbl = f"{h_n} vs {a_n} ({dt_str}){badge}"
         fixture_labels.append(lbl)
         fixture_map[lbl] = m
@@ -2782,39 +2961,49 @@ def main() -> None:
         home_name=home_name,
         away_name=away_name,
         odds_fetched=odds_fetched,
+        min_strong_prob=min_strong_prob,
     )
     value_bets = build_value_bets(model, odds_parsed) if odds_fetched else []
     p = model["probabilities"]
     m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric(f"{home_name} Win", f"{p['home_win']*100:.1f}%", f"Elo {model['home_elo']:.0f}")
-    m2.metric("Draw", f"{p['draw']*100:.1f}%")
-    m3.metric(f"{away_name} Win", f"{p['away_win']*100:.1f}%", f"Elo {model['away_elo']:.0f}")
-    m4.metric("Over 2.5 Goals", f"{p['over25']*100:.1f}%", f"xG {model['expected_total_goals']:.2f}")
+    m1.metric(f"{home_name} Win", f"{p['home_win']*100:.1f}%", f"2+ Margin: {p['home_win_by_2plus']*100:.1f}%")
+    m2.metric("Draw", f"{p['draw']*100:.1f}%", f"Tight: {model['tight_score_prob']*100:.0f}%")
+    m3.metric(f"{away_name} Win", f"{p['away_win']*100:.1f}%", f"2+ Margin: {p['away_win_by_2plus']*100:.1f}%")
+    m4.metric("Over 2.5 Goals", f"{p['over25']*100:.1f}%", f"Over 3.5: {p['over35']*100:.1f}% | xG {model['expected_total_goals']:.2f}")
     m5.metric("Under 2.5 Goals", f"{p['under25']*100:.1f}%", f"Exp GD {model['expected_gd']:+.2f}")
 
-    # A. Floor Whole-Number Myanmar Odds Conversion Table + Ref Tag
-    st.subheader("🇲🇲 မြန်မာကြေး (Floor Whole-Number Myanmar Odds: ±30 Body / ±60 Goal)")
+    # A. Floor Whole-Number Myanmar Odds Conversion Table + Real Line Fit Filter
+    st.subheader("🇲🇲 မြန်မာကြေး & Real Line Fit Filter (±30 Body / ±60 Goal)")
     body_fit = myanmar_bundle["body_fit"]
+    body_filter = myanmar_bundle["body_filter"]
     goal_fit = myanmar_bundle["goal_fit"]
+    goal_filter = myanmar_bundle["goal_filter"]
     ou_side_label = "Over (ဂိုးပေါ်)" if myanmar_bundle["ou_side"] == "over" else "Under (ဂိုးအောက်)"
     mm_rows = [
         [
             "ဘော်ဒီကြေး (Asian Handicap)",
             myanmar_bundle["body_display"],
             myanmar_bundle["body_source"],
-            f"{body_fit['profit_prob']*100:.1f}% (Exp {body_fit['expected_payout']:+.1f}%)",
+            f"အမြတ် {body_fit['profit_prob']*100:.1f}% | အပြည့်စား {body_fit['full_cover_prob']*100:.1f}% (Exp {body_fit['expected_payout']:+.1f}%)",
+            body_filter["status"],
         ],
         [
             f"ဂိုးပေါင်းကြေး ({ou_side_label})",
             myanmar_bundle["goal_display"],
             myanmar_bundle["goal_source"],
-            f"{goal_fit['profit_prob']*100:.1f}% (Exp {goal_fit['expected_payout']:+.1f}%)",
+            f"အမြတ် {goal_fit['profit_prob']*100:.1f}% | အပြည့်စား {goal_fit['full_cover_prob']*100:.1f}% (Exp {goal_fit['expected_payout']:+.1f}%)",
+            goal_filter["status"],
         ],
     ]
     render_html_table(
-        ["ဈေးကွက် (Market)", "မြန်မာကြေး (Floor Whole + Ref)", "ရင်းမြစ် (Source)", "ကြေးကိုက်နိုင်ခြေ (+0.1% ~ +100%)"],
+        ["ဈေးကွက် (Market)", "မြန်မာကြေး (Floor Whole + Ref)", "ရင်းမြစ် (Source)", "ကြေးကိုက်နိုင်ခြေ (Profit / Full Cover)", "Line Filter"],
         mm_rows,
     )
+
+    if body_filter["status"] == "Skip" and max(p["home_win"], p["away_win"]) >= 0.55:
+        st.warning(f"⚠️ **Body Line Alert:** {body_filter['reason']}")
+    if goal_filter["status"] == "Skip" and p["over25"] >= 0.55:
+        st.warning(f"⚠️ **Goal Line Alert:** {goal_filter['reason']}")
 
     analysis_md = build_detailed_burmese_analysis(
         home_name=home_name,
@@ -2934,4 +3123,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
