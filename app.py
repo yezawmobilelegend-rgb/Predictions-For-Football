@@ -10,7 +10,9 @@ Providers:
 """
 
 import html
+import json
 import math
+from pathlib import Path
 import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
@@ -46,6 +48,7 @@ DEFAULT_WARMUP_MATCHES = 10
 DEFAULT_CALIBRATION_HOLDOUT = 20
 DEFAULT_SEASON_YEAR = 2026
 MAX_GOALS = 8
+SETTINGS_FILE_PATH = Path(__file__).resolve().parent / "league_settings_cache.json"
 
 # Parity adjustment rates per 1.0 full goal difference:
 # Body: ±30 per 0.5 line -> 60 per 1.0 line
@@ -298,6 +301,42 @@ LEAGUES: Dict[str, Dict[str, Any]] = {
 
 
 # -----------------------------
+# Persistent League Settings Helpers
+# -----------------------------
+
+
+def load_saved_league_settings() -> Dict[str, Dict[str, float]]:
+    if not SETTINGS_FILE_PATH.exists():
+        return {}
+    try:
+        raw = json.loads(SETTINGS_FILE_PATH.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        cleaned: Dict[str, Dict[str, float]] = {}
+        for comp_key, vals in raw.items():
+            if isinstance(comp_key, str) and isinstance(vals, dict):
+                cleaned[comp_key] = {
+                    k: float(v)
+                    for k, v in vals.items()
+                    if isinstance(k, str) and isinstance(v, (int, float))
+                }
+        return cleaned
+    except Exception:
+        return {}
+
+
+def save_league_setting(comp_code: str, key: str, value: float) -> None:
+    all_settings = load_saved_league_settings()
+    comp_settings = dict(all_settings.get(comp_code, {}))
+    comp_settings[key] = float(value)
+    all_settings[comp_code] = comp_settings
+    try:
+        SETTINGS_FILE_PATH.write_text(json.dumps(all_settings, indent=2, sort_keys=True), encoding="utf-8")
+    except Exception:
+        pass
+
+
+# -----------------------------
 # Generic helpers
 # -----------------------------
 
@@ -389,6 +428,8 @@ def get_league_profile(comp_code: str) -> Dict[str, float]:
     }
     override = LEAGUE_PROFILES.get(comp_code) or {}
     base.update(override)
+    saved = load_saved_league_settings().get(comp_code) or {}
+    base.update(saved)
     return base
 
 
@@ -2064,9 +2105,11 @@ def _safe_rate(hits: int, total: int) -> Optional[float]:
     return (hits / total) if total > 0 else None
 
 
-def _fmt_rate(val: Optional[float], count: int) -> str:
+def _fmt_rate(val: Optional[float], count: int, hits: Optional[int] = None) -> str:
     if val is None or count == 0:
         return "— (0)"
+    if hits is not None:
+        return f"{val * 100:.1f}% ({hits}/{count})"
     return f"{val * 100:.1f}% ({count})"
 
 
@@ -2304,29 +2347,29 @@ def run_auto_backtest(
     overall_gap = abs(meanp - meany) if meanp is not None else None
     analytics = {
         "1x2": {
-            "Overall 1×2 Hit Rate": _fmt_rate(_safe_rate(res_hits, n), n),
-            "Strong 1×2": _fmt_rate(_safe_rate(strong_1x2_hits, strong_1x2_n), strong_1x2_n),
-            "Strong 1": _fmt_rate(_safe_rate(strong_1_hits, strong_1_n), strong_1_n),
-            "Strong 2": _fmt_rate(_safe_rate(strong_2_hits, strong_2_n), strong_2_n),
-            "Moderate 1×2": _fmt_rate(_safe_rate(mod_1x2_hits, mod_1x2_n), mod_1x2_n),
-            "Moderate 1": _fmt_rate(_safe_rate(mod_1_hits, mod_1_n), mod_1_n),
-            "Moderate 2": _fmt_rate(_safe_rate(mod_2_hits, mod_2_n), mod_2_n),
-            "Strong Goal Difference": _fmt_rate(_safe_rate(strong_gd_hits, strong_gd_n), strong_gd_n),
-            "Moderate Goal Difference": _fmt_rate(_safe_rate(mod_gd_hits, mod_gd_n), mod_gd_n),
+            "Overall 1×2 Hit Rate": _fmt_rate(_safe_rate(res_hits, n), n, res_hits),
+            "Strong 1×2": _fmt_rate(_safe_rate(strong_1x2_hits, strong_1x2_n), strong_1x2_n, strong_1x2_hits),
+            "Strong 1": _fmt_rate(_safe_rate(strong_1_hits, strong_1_n), strong_1_n, strong_1_hits),
+            "Strong 2": _fmt_rate(_safe_rate(strong_2_hits, strong_2_n), strong_2_n, strong_2_hits),
+            "Moderate 1×2": _fmt_rate(_safe_rate(mod_1x2_hits, mod_1x2_n), mod_1x2_n, mod_1x2_hits),
+            "Moderate 1": _fmt_rate(_safe_rate(mod_1_hits, mod_1_n), mod_1_n, mod_1_hits),
+            "Moderate 2": _fmt_rate(_safe_rate(mod_2_hits, mod_2_n), mod_2_n, mod_2_hits),
+            "Strong Goal Difference": _fmt_rate(_safe_rate(strong_gd_hits, strong_gd_n), strong_gd_n, strong_gd_hits),
+            "Moderate Goal Difference": _fmt_rate(_safe_rate(mod_gd_hits, mod_gd_n), mod_gd_n, mod_gd_hits),
         },
         "ou": {
-            "Overall O/U Hit Rate": _fmt_rate(_safe_rate(ou_hits, n), n),
-            "Strong O/U": _fmt_rate(_safe_rate(strong_ou_hits, strong_ou_n), strong_ou_n),
-            "Strong O": _fmt_rate(_safe_rate(strong_o_hits, strong_o_n), strong_o_n),
-            "Strong U": _fmt_rate(_safe_rate(strong_u_hits, strong_u_n), strong_u_n),
-            "Moderate O/U": _fmt_rate(_safe_rate(mod_ou_hits, mod_ou_n), mod_ou_n),
-            "Moderate O": _fmt_rate(_safe_rate(mod_o_hits, mod_o_n), mod_o_n),
-            "Moderate U": _fmt_rate(_safe_rate(mod_u_hits, mod_u_n), mod_u_n),
-            "Strong Expected Goals": _fmt_rate(_safe_rate(strong_xg_hits, strong_xg_n), strong_xg_n),
-            "Moderate Expected Goals": _fmt_rate(_safe_rate(mod_xg_hits, mod_xg_n), mod_xg_n),
+            "Overall O/U Hit Rate": _fmt_rate(_safe_rate(ou_hits, n), n, ou_hits),
+            "Strong O/U": _fmt_rate(_safe_rate(strong_ou_hits, strong_ou_n), strong_ou_n, strong_ou_hits),
+            "Strong O": _fmt_rate(_safe_rate(strong_o_hits, strong_o_n), strong_o_n, strong_o_hits),
+            "Strong U": _fmt_rate(_safe_rate(strong_u_hits, strong_u_n), strong_u_n, strong_u_hits),
+            "Moderate O/U": _fmt_rate(_safe_rate(mod_ou_hits, mod_ou_n), mod_ou_n, mod_ou_hits),
+            "Moderate O": _fmt_rate(_safe_rate(mod_o_hits, mod_o_n), mod_o_n, mod_o_hits),
+            "Moderate U": _fmt_rate(_safe_rate(mod_u_hits, mod_u_n), mod_u_n, mod_u_hits),
+            "Strong Expected Goals": _fmt_rate(_safe_rate(strong_xg_hits, strong_xg_n), strong_xg_n, strong_xg_hits),
+            "Moderate Expected Goals": _fmt_rate(_safe_rate(mod_xg_hits, mod_xg_n), mod_xg_n, mod_xg_hits),
         },
         "quality": {
-            "Exact Score Accuracy": _fmt_rate(_safe_rate(exact_hits, n), n),
+            "Exact Score Accuracy": _fmt_rate(_safe_rate(exact_hits, n), n, exact_hits),
             "1×2 Multiclass Brier": f"{float(np.mean(brier_scores)):.4f}" if brier_scores else "—",
             "1×2 Log Loss": f"{float(np.mean(log_losses)):.4f}" if log_losses else "—",
             "1×2 ECE (Top-class)": f"{ece1*100:.2f}%" if ece1 is not None else "—",
@@ -2632,11 +2675,14 @@ def main() -> None:
         league_name = st.selectbox("League", list(LEAGUES.keys()), index=0)
         comp_code = LEAGUES[league_name]["football_data"]
         profile = get_league_profile(comp_code)
+        saved_comp_cfg = load_saved_league_settings().get(comp_code) or {}
         if comp_code == "PL":
             st.success(
                 "🏴󠁧󠁢󠁥󠁮󠁧󠁿 **PL Dedicated Tuning Active:** Home Elo Adv `34`, Elo Exp `0.12`, "
                 "Attack Pow `0.55`, Shrink `0.30`, Blend `0.00`, Warmup `20`, Cal Holdout `20`"
             )
+        if saved_comp_cfg:
+            st.caption(f"💾 Saved manual limits loaded for `{comp_code}`.")
 
         season_year = st.selectbox(
             "Season (Matchday 1+)",
@@ -2687,6 +2733,10 @@ def main() -> None:
             step=0.05,
             key=f"slider_atk_{comp_code}",
         )
+        if abs(float(attack_power) - float(st.session_state.get(f"atk_{comp_code}", profile["attack_power"]))) > 1e-9:
+            save_league_setting(comp_code, "attack_power", float(attack_power))
+        st.session_state[f"atk_{comp_code}"] = float(attack_power)
+
         elo_exp = st.slider(
             "Elo strength exponent",
             0.04,
@@ -2695,6 +2745,10 @@ def main() -> None:
             step=0.02,
             key=f"slider_elo_exp_{comp_code}",
         )
+        if abs(float(elo_exp) - float(st.session_state.get(f"elo_exp_{comp_code}", profile["elo_exp"]))) > 1e-9:
+            save_league_setting(comp_code, "elo_exp", float(elo_exp))
+        st.session_state[f"elo_exp_{comp_code}"] = float(elo_exp)
+
         calibration_shrink = st.slider(
             "Probability calibration shrink",
             0.0,
@@ -2703,6 +2757,10 @@ def main() -> None:
             step=0.02,
             key=f"slider_shr_{comp_code}",
         )
+        if abs(float(calibration_shrink) - float(st.session_state.get(f"shr_{comp_code}", profile["calibration_shrink"]))) > 1e-9:
+            save_league_setting(comp_code, "calibration_shrink", float(calibration_shrink))
+        st.session_state[f"shr_{comp_code}"] = float(calibration_shrink)
+
         odds_blend = st.slider(
             "Blend with no-vig market prob",
             0.0,
@@ -2711,6 +2769,10 @@ def main() -> None:
             step=0.05,
             key=f"slider_bld_{comp_code}",
         )
+        if abs(float(odds_blend) - float(st.session_state.get(f"bld_{comp_code}", profile["market_blend"]))) > 1e-9:
+            save_league_setting(comp_code, "market_blend", float(odds_blend))
+        st.session_state[f"bld_{comp_code}"] = float(odds_blend)
+
         min_strong_prob = st.slider("Strong pick min probability", 0.55, 0.75, 0.62, 0.01)
         home_tac = st.slider("Home tactical/motivation adj", -3.0, 3.0, 0.0, 0.5)
         away_tac = st.slider("Away tactical/motivation adj", -3.0, 3.0, 0.0, 0.5)
@@ -2727,6 +2789,10 @@ def main() -> None:
             key=f"slider_warm_{comp_code}",
             help="ရာသီ Matchday 1 မှစ၍ အစပိုင်းပွဲအနည်းငယ်ကို အခြေခံထားပြီး ကျန်ပွဲစဉ်အားလုံးကို Backtest တွက်ချက်ပေးပါမည်။",
         )
+        if int(warmup_matches) != int(st.session_state.get(f"warm_{comp_code}", int(profile["warmup_matches"]))):
+            save_league_setting(comp_code, "warmup_matches", float(warmup_matches))
+        st.session_state[f"warm_{comp_code}"] = int(warmup_matches)
+
         calibration_holdout = st.slider(
             "Calibration holdout matches",
             min_value=5,
@@ -2736,6 +2802,9 @@ def main() -> None:
             key=f"slider_cal_{comp_code}",
             help="Warmup ပြီးနောက် Parameter grid search နှင့် Temperature scaling အတွက် သီးခြားခွဲထားမည့် Holdout ပွဲအရေအတွက်။",
         )
+        if int(calibration_holdout) != int(st.session_state.get(f"cal_{comp_code}", int(profile["calibration_holdout"]))):
+            save_league_setting(comp_code, "calibration_holdout", float(calibration_holdout))
+        st.session_state[f"cal_{comp_code}"] = int(calibration_holdout)
 
     league_cfg = LEAGUES[league_name]
     sport_key = league_cfg["odds"]
