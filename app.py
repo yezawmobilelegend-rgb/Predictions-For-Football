@@ -44,6 +44,11 @@ DEFAULT_ELO_EXP = 0.22
 DEFAULT_ATTACK_POWER = 0.65
 DEFAULT_CALIBRATION_SHRINK = 0.22
 DEFAULT_MARKET_BLEND = 0.0
+DEFAULT_MIN_STRONG_PROB = 0.62
+DEFAULT_HOME_TAC = 0.0
+DEFAULT_AWAY_TAC = 0.0
+DEFAULT_INJ_PEN_H = 0.0
+DEFAULT_INJ_PEN_A = 0.0
 DEFAULT_WARMUP_MATCHES = 10
 DEFAULT_CALIBRATION_HOLDOUT = 20
 DEFAULT_SEASON_YEAR = 2026
@@ -64,6 +69,11 @@ LEAGUE_PROFILES: Dict[str, Dict[str, float]] = {
         "attack_power": 0.55,
         "calibration_shrink": 0.30,
         "market_blend": 0.0,
+        "min_strong_prob": 0.62,
+        "home_tac": 0.0,
+        "away_tac": 0.0,
+        "inj_pen_h": 0.0,
+        "inj_pen_a": 0.0,
         "warmup_matches": 20.0,
         "calibration_holdout": 20.0,
     },
@@ -299,41 +309,129 @@ LEAGUES: Dict[str, Dict[str, Any]] = {
     "UEFA Europa League": {"football_data": "EL", "odds": "soccer_uefa_europa_league", "lfa_league": "europa-league"},
 }
 
+SETTING_KEYS: Tuple[str, ...] = (
+    "attack_power",
+    "elo_exp",
+    "calibration_shrink",
+    "market_blend",
+    "min_strong_prob",
+    "home_tac",
+    "away_tac",
+    "inj_pen_h",
+    "inj_pen_a",
+    "warmup_matches",
+    "calibration_holdout",
+)
+
 
 # -----------------------------
-# Persistent League Settings Helpers
+# Persistent League Settings Helpers (JSON + Query Params for Cloud Rerun Survival)
 # -----------------------------
+
+
+def get_default_league_profile(comp_code: str) -> Dict[str, float]:
+    base = {
+        "home_elo_advantage": DEFAULT_HOME_ELO_ADVANTAGE,
+        "elo_exp": DEFAULT_ELO_EXP,
+        "attack_power": DEFAULT_ATTACK_POWER,
+        "calibration_shrink": DEFAULT_CALIBRATION_SHRINK,
+        "market_blend": DEFAULT_MARKET_BLEND,
+        "min_strong_prob": DEFAULT_MIN_STRONG_PROB,
+        "home_tac": DEFAULT_HOME_TAC,
+        "away_tac": DEFAULT_AWAY_TAC,
+        "inj_pen_h": DEFAULT_INJ_PEN_H,
+        "inj_pen_a": DEFAULT_INJ_PEN_A,
+        "warmup_matches": float(DEFAULT_WARMUP_MATCHES),
+        "calibration_holdout": float(DEFAULT_CALIBRATION_HOLDOUT),
+    }
+    override = LEAGUE_PROFILES.get(comp_code) or {}
+    base.update(override)
+    return base
+
+
+def _read_query_param_settings() -> Dict[str, Dict[str, float]]:
+    result: Dict[str, Dict[str, float]] = {}
+    try:
+        raw_cfg = st.query_params.get("cfg", "")
+        if not raw_cfg:
+            return result
+        parsed = json.loads(str(raw_cfg))
+        if isinstance(parsed, dict):
+            for comp_key, vals in parsed.items():
+                if isinstance(comp_key, str) and isinstance(vals, dict):
+                    result[comp_key] = {
+                        k: float(v)
+                        for k, v in vals.items()
+                        if k in SETTING_KEYS and isinstance(v, (int, float))
+                    }
+    except Exception:
+        pass
+    return result
+
+
+def _write_query_param_settings(all_settings: Dict[str, Dict[str, float]]) -> None:
+    try:
+        clean_payload = {
+            comp_k: {k: round(float(v), 4) for k, v in vals.items() if k in SETTING_KEYS}
+            for comp_k, vals in all_settings.items()
+            if vals
+        }
+        if clean_payload:
+            st.query_params["cfg"] = json.dumps(clean_payload, separators=(",", ":"))
+        elif "cfg" in st.query_params:
+            del st.query_params["cfg"]
+    except Exception:
+        pass
 
 
 def load_saved_league_settings() -> Dict[str, Dict[str, float]]:
-    if not SETTINGS_FILE_PATH.exists():
-        return {}
-    try:
-        raw = json.loads(SETTINGS_FILE_PATH.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            return {}
-        cleaned: Dict[str, Dict[str, float]] = {}
-        for comp_key, vals in raw.items():
-            if isinstance(comp_key, str) and isinstance(vals, dict):
-                cleaned[comp_key] = {
-                    k: float(v)
-                    for k, v in vals.items()
-                    if isinstance(k, str) and isinstance(v, (int, float))
-                }
-        return cleaned
-    except Exception:
-        return {}
+    merged: Dict[str, Dict[str, float]] = {}
+    if SETTINGS_FILE_PATH.exists():
+        try:
+            raw = json.loads(SETTINGS_FILE_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for comp_key, vals in raw.items():
+                    if isinstance(comp_key, str) and isinstance(vals, dict):
+                        merged[comp_key] = {
+                            k: float(v)
+                            for k, v in vals.items()
+                            if k in SETTING_KEYS and isinstance(v, (int, float))
+                        }
+        except Exception:
+            pass
+
+    qp_settings = _read_query_param_settings()
+    for comp_key, vals in qp_settings.items():
+        merged.setdefault(comp_key, {}).update(vals)
+    return merged
 
 
-def save_league_setting(comp_code: str, key: str, value: float) -> None:
+def save_all_league_settings(comp_code: str, settings: Dict[str, float]) -> None:
     all_settings = load_saved_league_settings()
-    comp_settings = dict(all_settings.get(comp_code, {}))
-    comp_settings[key] = float(value)
-    all_settings[comp_code] = comp_settings
+    all_settings[comp_code] = {k: float(v) for k, v in settings.items() if k in SETTING_KEYS}
     try:
         SETTINGS_FILE_PATH.write_text(json.dumps(all_settings, indent=2, sort_keys=True), encoding="utf-8")
     except Exception:
         pass
+    _write_query_param_settings(all_settings)
+
+
+def reset_league_settings_to_default(comp_code: str) -> None:
+    all_settings = load_saved_league_settings()
+    if comp_code in all_settings:
+        del all_settings[comp_code]
+    try:
+        SETTINGS_FILE_PATH.write_text(json.dumps(all_settings, indent=2, sort_keys=True), encoding="utf-8")
+    except Exception:
+        pass
+    _write_query_param_settings(all_settings)
+
+
+def get_league_profile(comp_code: str) -> Dict[str, float]:
+    base = get_default_league_profile(comp_code)
+    saved = load_saved_league_settings().get(comp_code) or {}
+    base.update(saved)
+    return base
 
 
 # -----------------------------
@@ -414,23 +512,6 @@ def safe_float(value: Any) -> Optional[float]:
         return float(value)
     except (TypeError, ValueError):
         return None
-
-
-def get_league_profile(comp_code: str) -> Dict[str, float]:
-    base = {
-        "home_elo_advantage": DEFAULT_HOME_ELO_ADVANTAGE,
-        "elo_exp": DEFAULT_ELO_EXP,
-        "attack_power": DEFAULT_ATTACK_POWER,
-        "calibration_shrink": DEFAULT_CALIBRATION_SHRINK,
-        "market_blend": DEFAULT_MARKET_BLEND,
-        "warmup_matches": float(DEFAULT_WARMUP_MATCHES),
-        "calibration_holdout": float(DEFAULT_CALIBRATION_HOLDOUT),
-    }
-    override = LEAGUE_PROFILES.get(comp_code) or {}
-    base.update(override)
-    saved = load_saved_league_settings().get(comp_code) or {}
-    base.update(saved)
-    return base
 
 
 def colorize_keywords(text: str) -> str:
@@ -2107,7 +2188,7 @@ def _safe_rate(hits: int, total: int) -> Optional[float]:
 
 def _fmt_rate(val: Optional[float], count: int, hits: Optional[int] = None) -> str:
     if val is None or count == 0:
-        return "— (0)"
+        return "— (0/0)"
     if hits is not None:
         return f"{val * 100:.1f}% ({hits}/{count})"
     return f"{val * 100:.1f}% ({count})"
@@ -2661,6 +2742,33 @@ def build_detailed_burmese_analysis(
 # -----------------------------
 
 
+def _sync_comp_session_state(comp_code: str, profile: Dict[str, float]) -> None:
+    st.session_state["active_comp_code"] = comp_code
+    st.session_state[f"atk_{comp_code}"] = float(profile["attack_power"])
+    st.session_state[f"elo_exp_{comp_code}"] = float(profile["elo_exp"])
+    st.session_state[f"shr_{comp_code}"] = float(profile["calibration_shrink"])
+    st.session_state[f"bld_{comp_code}"] = float(profile["market_blend"])
+    st.session_state[f"msp_{comp_code}"] = float(profile["min_strong_prob"])
+    st.session_state[f"htac_{comp_code}"] = float(profile["home_tac"])
+    st.session_state[f"atac_{comp_code}"] = float(profile["away_tac"])
+    st.session_state[f"injh_{comp_code}"] = float(profile["inj_pen_h"])
+    st.session_state[f"inja_{comp_code}"] = float(profile["inj_pen_a"])
+    st.session_state[f"warm_{comp_code}"] = int(profile["warmup_matches"])
+    st.session_state[f"cal_{comp_code}"] = int(profile["calibration_holdout"])
+
+    st.session_state[f"slider_atk_{comp_code}"] = float(profile["attack_power"])
+    st.session_state[f"slider_elo_exp_{comp_code}"] = float(profile["elo_exp"])
+    st.session_state[f"slider_shr_{comp_code}"] = float(profile["calibration_shrink"])
+    st.session_state[f"slider_bld_{comp_code}"] = float(profile["market_blend"])
+    st.session_state[f"slider_msp_{comp_code}"] = float(profile["min_strong_prob"])
+    st.session_state[f"slider_htac_{comp_code}"] = float(profile["home_tac"])
+    st.session_state[f"slider_atac_{comp_code}"] = float(profile["away_tac"])
+    st.session_state[f"slider_injh_{comp_code}"] = float(profile["inj_pen_h"])
+    st.session_state[f"slider_inja_{comp_code}"] = float(profile["inj_pen_a"])
+    st.session_state[f"slider_warm_{comp_code}"] = int(profile["warmup_matches"])
+    st.session_state[f"slider_cal_{comp_code}"] = int(profile["calibration_holdout"])
+
+
 def main() -> None:
     st.title("⚽ Football Prediction Dashboard V9.0")
     st.caption(f"Model: `{MODEL_VERSION}` • Walk-Forward Calibration + Real Body/Goal Line Filters + Myanmar Odds (±30/±60)")
@@ -2682,7 +2790,7 @@ def main() -> None:
                 "Attack Pow `0.55`, Shrink `0.30`, Blend `0.00`, Warmup `20`, Cal Holdout `20`"
             )
         if saved_comp_cfg:
-            st.caption(f"💾 Saved manual limits loaded for `{comp_code}`.")
+            st.info(f"💾 `{comp_code}` အတွက် သိမ်းထားသော Manual Limit များကို အသုံးပြုထားပါသည်။")
 
         season_year = st.selectbox(
             "Season (Matchday 1+)",
@@ -2717,13 +2825,7 @@ def main() -> None:
 
         st.header("⚙️ Model & Calibration")
         if st.session_state.get("active_comp_code") != comp_code:
-            st.session_state["active_comp_code"] = comp_code
-            st.session_state[f"atk_{comp_code}"] = float(profile["attack_power"])
-            st.session_state[f"shr_{comp_code}"] = float(profile["calibration_shrink"])
-            st.session_state[f"bld_{comp_code}"] = float(profile["market_blend"])
-            st.session_state[f"elo_exp_{comp_code}"] = float(profile["elo_exp"])
-            st.session_state[f"warm_{comp_code}"] = int(profile["warmup_matches"])
-            st.session_state[f"cal_{comp_code}"] = int(profile["calibration_holdout"])
+            _sync_comp_session_state(comp_code, profile)
 
         attack_power = st.slider(
             "Attacking power exponent",
@@ -2733,10 +2835,6 @@ def main() -> None:
             step=0.05,
             key=f"slider_atk_{comp_code}",
         )
-        if abs(float(attack_power) - float(st.session_state.get(f"atk_{comp_code}", profile["attack_power"]))) > 1e-9:
-            save_league_setting(comp_code, "attack_power", float(attack_power))
-        st.session_state[f"atk_{comp_code}"] = float(attack_power)
-
         elo_exp = st.slider(
             "Elo strength exponent",
             0.04,
@@ -2745,10 +2843,6 @@ def main() -> None:
             step=0.02,
             key=f"slider_elo_exp_{comp_code}",
         )
-        if abs(float(elo_exp) - float(st.session_state.get(f"elo_exp_{comp_code}", profile["elo_exp"]))) > 1e-9:
-            save_league_setting(comp_code, "elo_exp", float(elo_exp))
-        st.session_state[f"elo_exp_{comp_code}"] = float(elo_exp)
-
         calibration_shrink = st.slider(
             "Probability calibration shrink",
             0.0,
@@ -2757,10 +2851,6 @@ def main() -> None:
             step=0.02,
             key=f"slider_shr_{comp_code}",
         )
-        if abs(float(calibration_shrink) - float(st.session_state.get(f"shr_{comp_code}", profile["calibration_shrink"]))) > 1e-9:
-            save_league_setting(comp_code, "calibration_shrink", float(calibration_shrink))
-        st.session_state[f"shr_{comp_code}"] = float(calibration_shrink)
-
         odds_blend = st.slider(
             "Blend with no-vig market prob",
             0.0,
@@ -2769,15 +2859,46 @@ def main() -> None:
             step=0.05,
             key=f"slider_bld_{comp_code}",
         )
-        if abs(float(odds_blend) - float(st.session_state.get(f"bld_{comp_code}", profile["market_blend"]))) > 1e-9:
-            save_league_setting(comp_code, "market_blend", float(odds_blend))
-        st.session_state[f"bld_{comp_code}"] = float(odds_blend)
-
-        min_strong_prob = st.slider("Strong pick min probability", 0.55, 0.75, 0.62, 0.01)
-        home_tac = st.slider("Home tactical/motivation adj", -3.0, 3.0, 0.0, 0.5)
-        away_tac = st.slider("Away tactical/motivation adj", -3.0, 3.0, 0.0, 0.5)
-        inj_pen_h = st.slider("Extra home injury penalty", 0.0, 0.35, 0.0, 0.02)
-        inj_pen_a = st.slider("Extra away injury penalty", 0.0, 0.35, 0.0, 0.02)
+        min_strong_prob = st.slider(
+            "Strong pick min probability",
+            0.55,
+            0.75,
+            value=float(st.session_state.get(f"msp_{comp_code}", profile["min_strong_prob"])),
+            step=0.01,
+            key=f"slider_msp_{comp_code}",
+        )
+        home_tac = st.slider(
+            "Home tactical/motivation adj",
+            -3.0,
+            3.0,
+            value=float(st.session_state.get(f"htac_{comp_code}", profile["home_tac"])),
+            step=0.5,
+            key=f"slider_htac_{comp_code}",
+        )
+        away_tac = st.slider(
+            "Away tactical/motivation adj",
+            -3.0,
+            3.0,
+            value=float(st.session_state.get(f"atac_{comp_code}", profile["away_tac"])),
+            step=0.5,
+            key=f"slider_atac_{comp_code}",
+        )
+        inj_pen_h = st.slider(
+            "Extra home injury penalty",
+            0.0,
+            0.35,
+            value=float(st.session_state.get(f"injh_{comp_code}", profile["inj_pen_h"])),
+            step=0.02,
+            key=f"slider_injh_{comp_code}",
+        )
+        inj_pen_a = st.slider(
+            "Extra away injury penalty",
+            0.0,
+            0.35,
+            value=float(st.session_state.get(f"inja_{comp_code}", profile["inj_pen_a"])),
+            step=0.02,
+            key=f"slider_inja_{comp_code}",
+        )
 
         st.header("📈 Season Backtest Warmup & Calibration")
         warmup_matches = st.slider(
@@ -2789,10 +2910,6 @@ def main() -> None:
             key=f"slider_warm_{comp_code}",
             help="ရာသီ Matchday 1 မှစ၍ အစပိုင်းပွဲအနည်းငယ်ကို အခြေခံထားပြီး ကျန်ပွဲစဉ်အားလုံးကို Backtest တွက်ချက်ပေးပါမည်။",
         )
-        if int(warmup_matches) != int(st.session_state.get(f"warm_{comp_code}", int(profile["warmup_matches"]))):
-            save_league_setting(comp_code, "warmup_matches", float(warmup_matches))
-        st.session_state[f"warm_{comp_code}"] = int(warmup_matches)
-
         calibration_holdout = st.slider(
             "Calibration holdout matches",
             min_value=5,
@@ -2802,9 +2919,34 @@ def main() -> None:
             key=f"slider_cal_{comp_code}",
             help="Warmup ပြီးနောက် Parameter grid search နှင့် Temperature scaling အတွက် သီးခြားခွဲထားမည့် Holdout ပွဲအရေအတွက်။",
         )
-        if int(calibration_holdout) != int(st.session_state.get(f"cal_{comp_code}", int(profile["calibration_holdout"]))):
-            save_league_setting(comp_code, "calibration_holdout", float(calibration_holdout))
-        st.session_state[f"cal_{comp_code}"] = int(calibration_holdout)
+
+        col_save, col_def = st.columns(2)
+        with col_save:
+            if st.button("💾 Save", key=f"btn_save_{comp_code}", use_container_width=True):
+                current_vals = {
+                    "attack_power": float(attack_power),
+                    "elo_exp": float(elo_exp),
+                    "calibration_shrink": float(calibration_shrink),
+                    "market_blend": float(odds_blend),
+                    "min_strong_prob": float(min_strong_prob),
+                    "home_tac": float(home_tac),
+                    "away_tac": float(away_tac),
+                    "inj_pen_h": float(inj_pen_h),
+                    "inj_pen_a": float(inj_pen_a),
+                    "warmup_matches": float(warmup_matches),
+                    "calibration_holdout": float(calibration_holdout),
+                }
+                save_all_league_settings(comp_code, current_vals)
+                _sync_comp_session_state(comp_code, get_league_profile(comp_code))
+                st.toast(f"✅ {league_name} ({comp_code}) Limit များကို Save လုပ်ပြီးပါပြီ!", icon="💾")
+                st.rerun()
+        with col_def:
+            if st.button("🔄 Default", key=f"btn_default_{comp_code}", use_container_width=True):
+                reset_league_settings_to_default(comp_code)
+                default_prof = get_default_league_profile(comp_code)
+                _sync_comp_session_state(comp_code, default_prof)
+                st.toast(f"🔄 {league_name} ({comp_code}) ကို Default Limit သို့ ပြန်ထားပြီးပါပြီ!", icon="🔄")
+                st.rerun()
 
     league_cfg = LEAGUES[league_name]
     sport_key = league_cfg["odds"]
