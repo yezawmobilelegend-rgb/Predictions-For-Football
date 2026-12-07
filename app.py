@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-"""Professional Football Prediction Dashboard V9.0
-(PL Advanced Calibration + Walk-Forward + Floor Whole-Number Myanmar Odds ±30/±60 + Real Line Fit Filters + MMT S1+SO)
+"""Professional Football Prediction Dashboard V9.5
+(PL Advanced Calibration + Walk-Forward + Floor Whole-Number Myanmar Odds ±30/±60 + Real Line Fit Filters + MMT S1+SO + Historical Linefit Accuracy Rows)
 
 Providers:
 - football-data.org v4: fixtures, finished results (Matchday 1+), standings
@@ -25,7 +25,7 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="Football Prediction Dashboard V9.0",
+    page_title="Football Prediction Dashboard V9.5",
     page_icon="⚽",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -37,7 +37,7 @@ FOOTBALL_DATA_BASE = "https://api.football-data.org/v4"
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 LIVE_FOOTBALL_API_BASE = "https://live-football-api.com/api/v1"
 REQUEST_TIMEOUT = 18
-MODEL_VERSION = "elo-dixon-coles-v9.0-real-line-fit-walkforward"
+MODEL_VERSION = "elo-dixon-coles-v9.5-linefit-accuracy-rows"
 DIXON_COLES_RHO = -0.05
 DEFAULT_HOME_ELO_ADVANTAGE = 50.0
 DEFAULT_ELO_EXP = 0.22
@@ -709,6 +709,39 @@ def evaluate_totals_payout(total_goals: float, goal_line_whole: int, juice: int,
     if abs(diff) < 1e-6:
         return float(juice)
     return -100.0
+
+
+def _evaluate_picked_side_body_payout(
+    picked_side: str,
+    hg: int,
+    ag: int,
+    fav_side: str,
+    body_line: int,
+    body_juice: int,
+) -> Optional[float]:
+    """Evaluate handicap payout for the picked 1X2 side ('home' or 'away'). Returns None on exact push."""
+    fav_gd = float(hg - ag) if fav_side == "home" else float(ag - hg)
+    fav_payout = evaluate_asian_handicap_payout(fav_gd, body_line, body_juice)
+    if abs(fav_payout) < 1e-6:
+        return None
+    if picked_side == fav_side:
+        return fav_payout
+    return -fav_payout
+
+
+def _evaluate_picked_side_totals_payout(
+    picked_ou: str,
+    total_goals: int,
+    goal_line: int,
+    goal_juice: int,
+) -> Optional[float]:
+    """Evaluate totals payout for picked side ('Over 2.5' or 'Under 2.5'). Returns None on exact push."""
+    side = "over" if "over" in picked_ou.lower() else "under"
+    eff_juice = goal_juice if side == "over" else -goal_juice
+    payout = evaluate_totals_payout(float(total_goals), goal_line, eff_juice, side=side)
+    if abs(payout) < 1e-6:
+        return None
+    return payout
 
 
 def derive_model_myanmar_lines(
@@ -1860,7 +1893,7 @@ def _compute_gd_and_xg_rates(
 
 
 # -----------------------------
-# V9.0 Calibration utilities
+# Calibration utilities
 # -----------------------------
 
 
@@ -2292,9 +2325,19 @@ def run_auto_backtest(
     res_hits = ou_hits = exact_hits = 0
     strong_1x2_n = strong_1x2_hits = strong_1_n = strong_1_hits = strong_2_n = strong_2_hits = 0
     mod_1x2_n = mod_1x2_hits = mod_1_n = mod_1_hits = mod_2_n = mod_2_hits = 0
+
+    # V9.5: Historical Linefit Accuracy counters for 1X2 (Strong 1&2 / Moderate 1&2)
+    strong_12_lf_n = strong_12_lf_hits = 0
+    mod_12_lf_n = mod_12_lf_hits = 0
+
     strong_gd_n = strong_gd_hits = mod_gd_n = mod_gd_hits = 0
     strong_ou_n = strong_ou_hits = strong_o_n = strong_o_hits = strong_u_n = strong_u_hits = 0
     mod_ou_n = mod_ou_hits = mod_o_n = mod_o_hits = mod_u_n = mod_u_hits = 0
+
+    # V9.5: Historical Linefit Accuracy counters for O/U (Strong O&U / Moderate O&U)
+    strong_ou_lf_n = strong_ou_lf_hits = 0
+    mod_ou_lf_n = mod_ou_lf_hits = 0
+
     strong_xg_n = strong_xg_hits = mod_xg_n = mod_xg_hits = 0
     brier_scores = []
     log_losses = []
@@ -2331,6 +2374,18 @@ def run_auto_backtest(
         conf1.append(pred_res_prob)
         hit1.append(float(res_ok))
         res_flags.append(int(res_ok))
+
+        picked_12_lf_payout: Optional[float] = None
+        if pred_res in {"Home", "Away"}:
+            picked_12_lf_payout = _evaluate_picked_side_body_payout(
+                picked_side="home" if pred_res == "Home" else "away",
+                hg=hg,
+                ag=ag,
+                fav_side=est["fav_side"],
+                body_line=int(est["body_line"]),
+                body_juice=int(est["body_juice"]),
+            )
+
         if pred_res_prob >= min_strong_prob:
             strong_1x2_n += 1
             strong_1x2_hits += int(res_ok)
@@ -2340,6 +2395,9 @@ def run_auto_backtest(
             if pred_res == "Away":
                 strong_2_n += 1
                 strong_2_hits += int(res_ok)
+            if pred_res in {"Home", "Away"} and picked_12_lf_payout is not None:
+                strong_12_lf_n += 1
+                strong_12_lf_hits += int(picked_12_lf_payout >= 0.1)
         elif pred_res_prob >= 0.55:
             mod_1x2_n += 1
             mod_1x2_hits += int(res_ok)
@@ -2349,6 +2407,9 @@ def run_auto_backtest(
             if pred_res == "Away":
                 mod_2_n += 1
                 mod_2_hits += int(res_ok)
+            if pred_res in {"Home", "Away"} and picked_12_lf_payout is not None:
+                mod_12_lf_n += 1
+                mod_12_lf_hits += int(picked_12_lf_payout >= 0.1)
 
         actual_ou = "Over 2.5" if total >= 3 else "Under 2.5"
         pred_ou = "Over 2.5" if p["over25"] >= p["under25"] else "Under 2.5"
@@ -2358,6 +2419,16 @@ def run_auto_backtest(
         confo.append(pred_ou_prob)
         hito.append(float(ou_ok))
         ou_flags.append(int(ou_ok))
+
+        gline = int(est["goal_line"])
+        gjuice = int(est["goal_juice"])
+        picked_ou_lf_payout = _evaluate_picked_side_totals_payout(
+            picked_ou=pred_ou,
+            total_goals=total,
+            goal_line=gline,
+            goal_juice=gjuice,
+        )
+
         if pred_ou_prob >= min_strong_prob:
             strong_ou_n += 1
             strong_ou_hits += int(ou_ok)
@@ -2367,6 +2438,9 @@ def run_auto_backtest(
             else:
                 strong_u_n += 1
                 strong_u_hits += int(ou_ok)
+            if picked_ou_lf_payout is not None:
+                strong_ou_lf_n += 1
+                strong_ou_lf_hits += int(picked_ou_lf_payout >= 0.1)
         elif pred_ou_prob >= 0.55:
             mod_ou_n += 1
             mod_ou_hits += int(ou_ok)
@@ -2376,6 +2450,9 @@ def run_auto_backtest(
             else:
                 mod_u_n += 1
                 mod_u_hits += int(ou_ok)
+            if picked_ou_lf_payout is not None:
+                mod_ou_lf_n += 1
+                mod_ou_lf_hits += int(picked_ou_lf_payout >= 0.1)
 
         gd_rate = float(pred.get("gd_pred_rate", 0.5))
         fav_actual = float(hg - ag) if est["fav_side"] == "home" else float(ag - hg)
@@ -2388,8 +2465,7 @@ def run_auto_backtest(
             mod_gd_hits += int(body_payout >= 0.1)
 
         xg_rate = float(pred.get("xg_pred_rate", 0.5))
-        gline = int(est["goal_line"])
-        gp = evaluate_totals_payout(float(total), gline, int(est["goal_juice"]), side="over")
+        gp = evaluate_totals_payout(float(total), gline, gjuice, side="over")
         if abs(gp) >= 0.1:
             if xg_rate >= min_strong_prob:
                 strong_xg_n += 1
@@ -2432,9 +2508,15 @@ def run_auto_backtest(
             "Strong 1×2": _fmt_rate(_safe_rate(strong_1x2_hits, strong_1x2_n), strong_1x2_n, strong_1x2_hits),
             "Strong 1": _fmt_rate(_safe_rate(strong_1_hits, strong_1_n), strong_1_n, strong_1_hits),
             "Strong 2": _fmt_rate(_safe_rate(strong_2_hits, strong_2_n), strong_2_n, strong_2_hits),
+            "Strong 1 & 2 Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
+                _safe_rate(strong_12_lf_hits, strong_12_lf_n), strong_12_lf_n, strong_12_lf_hits
+            ),
             "Moderate 1×2": _fmt_rate(_safe_rate(mod_1x2_hits, mod_1x2_n), mod_1x2_n, mod_1x2_hits),
             "Moderate 1": _fmt_rate(_safe_rate(mod_1_hits, mod_1_n), mod_1_n, mod_1_hits),
             "Moderate 2": _fmt_rate(_safe_rate(mod_2_hits, mod_2_n), mod_2_n, mod_2_hits),
+            "Moderate 1 & 2 Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
+                _safe_rate(mod_12_lf_hits, mod_12_lf_n), mod_12_lf_n, mod_12_lf_hits
+            ),
             "Strong Goal Difference": _fmt_rate(_safe_rate(strong_gd_hits, strong_gd_n), strong_gd_n, strong_gd_hits),
             "Moderate Goal Difference": _fmt_rate(_safe_rate(mod_gd_hits, mod_gd_n), mod_gd_n, mod_gd_hits),
         },
@@ -2443,9 +2525,15 @@ def run_auto_backtest(
             "Strong O/U": _fmt_rate(_safe_rate(strong_ou_hits, strong_ou_n), strong_ou_n, strong_ou_hits),
             "Strong O": _fmt_rate(_safe_rate(strong_o_hits, strong_o_n), strong_o_n, strong_o_hits),
             "Strong U": _fmt_rate(_safe_rate(strong_u_hits, strong_u_n), strong_u_n, strong_u_hits),
+            "Strong O & U Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
+                _safe_rate(strong_ou_lf_hits, strong_ou_lf_n), strong_ou_lf_n, strong_ou_lf_hits
+            ),
             "Moderate O/U": _fmt_rate(_safe_rate(mod_ou_hits, mod_ou_n), mod_ou_n, mod_ou_hits),
             "Moderate O": _fmt_rate(_safe_rate(mod_o_hits, mod_o_n), mod_o_n, mod_o_hits),
             "Moderate U": _fmt_rate(_safe_rate(mod_u_hits, mod_u_n), mod_u_n, mod_u_hits),
+            "Moderate O & U Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
+                _safe_rate(mod_ou_lf_hits, mod_ou_lf_n), mod_ou_lf_n, mod_ou_lf_hits
+            ),
             "Strong Expected Goals": _fmt_rate(_safe_rate(strong_xg_hits, strong_xg_n), strong_xg_n, strong_xg_hits),
             "Moderate Expected Goals": _fmt_rate(_safe_rate(mod_xg_hits, mod_xg_n), mod_xg_n, mod_xg_hits),
         },
@@ -2770,7 +2858,7 @@ def _sync_comp_session_state(comp_code: str, profile: Dict[str, float]) -> None:
 
 
 def main() -> None:
-    st.title("⚽ Football Prediction Dashboard V9.0")
+    st.title("⚽ Football Prediction Dashboard V9.5")
     st.caption(f"Model: `{MODEL_VERSION}` • Walk-Forward Calibration + Real Body/Goal Line Filters + Myanmar Odds (±30/±60)")
 
     with st.sidebar:
