@@ -24,9 +24,12 @@ import pandas as pd
 import requests
 import streamlit as st
 
+BASE_DIR = Path(__file__).resolve().parent
+LOGO_PATH = BASE_DIR / "logo.jpg"
+
 st.set_page_config(
     page_title="Football Prediction Dashboard V9.5",
-    page_icon="⚽",
+    page_icon=str(LOGO_PATH) if LOGO_PATH.exists() else "⚽",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -53,7 +56,7 @@ DEFAULT_WARMUP_MATCHES = 10
 DEFAULT_CALIBRATION_HOLDOUT = 20
 DEFAULT_SEASON_YEAR = 2026
 MAX_GOALS = 8
-SETTINGS_FILE_PATH = Path(__file__).resolve().parent / "league_settings_cache.json"
+SETTINGS_FILE_PATH = BASE_DIR / "league_settings_cache.json"
 
 # Parity adjustment rates per 1.0 full goal difference:
 # Body: ±30 per 0.5 line -> 60 per 1.0 line
@@ -2886,8 +2889,10 @@ def _sync_comp_session_state(comp_code: str, profile: Dict[str, float]) -> None:
 
 
 def main() -> None:
-    st.title("⚽ Football Prediction Dashboard V9.5")
-    st.caption(f"Model: `{MODEL_VERSION}` • Walk-Forward Calibration + Real Body/Goal Line Filters + Myanmar Odds (±30/±60)")
+    if LOGO_PATH.exists():
+        st.image(str(LOGO_PATH), width=140)
+    else:
+        st.warning("`logo.jpg` ကို repository folder ထဲတွင် မတွေ့ရှိပါ။")
 
     with st.sidebar:
         st.header("🔑 API Keys")
@@ -2902,7 +2907,7 @@ def main() -> None:
         saved_comp_cfg = load_saved_league_settings().get(comp_code) or {}
         if comp_code == "PL":
             st.success(
-                "🏴󠁧󠁢󠁥󠁮󠁧󠁿 **PL Dedicated Tuning Active:** Home Elo Adv `34`, Elo Exp `0.12`, "
+                "🏴U+E007F **PL Dedicated Tuning Active:** Home Elo Adv `34`, Elo Exp `0.12`, "
                 "Attack Pow `0.55`, Shrink `0.30`, Blend `0.00`, Warmup `20`, Cal Holdout `20`"
             )
         if saved_comp_cfg:
