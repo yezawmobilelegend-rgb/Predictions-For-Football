@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 """Professional Football Prediction Dashboard V9.5
-(PL Advanced Calibration + Walk-Forward + Floor Whole-Number Myanmar Odds ±30/±60 + Real Line Fit Filters + MMT S1+SO + Historical Linefit Accuracy Rows)
+(PL Advanced Calibration + Walk-Forward + Floor Whole-Number Myanmar Odds ±30/±60 + Real Line Fit Filters + MMT S1+SO + Individual Historical Linefit Accuracy Rows)
 
 Providers:
 - football-data.org v4: fixtures, finished results (Matchday 1+), standings
@@ -24,9 +24,12 @@ import pandas as pd
 import requests
 import streamlit as st
 
+BASE_DIR = Path(__file__).resolve().parent
+LOGO_PATH = BASE_DIR / "logo.jpg"
+
 st.set_page_config(
     page_title="Football Prediction Dashboard V9.5",
-    page_icon="⚽",
+    page_icon=str(LOGO_PATH) if LOGO_PATH.exists() else "⚽",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -37,7 +40,7 @@ FOOTBALL_DATA_BASE = "https://api.football-data.org/v4"
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 LIVE_FOOTBALL_API_BASE = "https://live-football-api.com/api/v1"
 REQUEST_TIMEOUT = 18
-MODEL_VERSION = "elo-dixon-coles-v9.5-linefit-accuracy-rows"
+MODEL_VERSION = "elo-dixon-coles-v9.5-individual-linefit-rows"
 DIXON_COLES_RHO = -0.05
 DEFAULT_HOME_ELO_ADVANTAGE = 50.0
 DEFAULT_ELO_EXP = 0.22
@@ -53,7 +56,7 @@ DEFAULT_WARMUP_MATCHES = 10
 DEFAULT_CALIBRATION_HOLDOUT = 20
 DEFAULT_SEASON_YEAR = 2026
 MAX_GOALS = 8
-SETTINGS_FILE_PATH = Path(__file__).resolve().parent / "league_settings_cache.json"
+SETTINGS_FILE_PATH = BASE_DIR / "league_settings_cache.json"
 
 # Parity adjustment rates per 1.0 full goal difference:
 # Body: ±30 per 0.5 line -> 60 per 1.0 line
@@ -2326,17 +2329,21 @@ def run_auto_backtest(
     strong_1x2_n = strong_1x2_hits = strong_1_n = strong_1_hits = strong_2_n = strong_2_hits = 0
     mod_1x2_n = mod_1x2_hits = mod_1_n = mod_1_hits = mod_2_n = mod_2_hits = 0
 
-    # V9.5: Historical Linefit Accuracy counters for 1X2 (Strong 1&2 / Moderate 1&2)
-    strong_12_lf_n = strong_12_lf_hits = 0
-    mod_12_lf_n = mod_12_lf_hits = 0
+    # V9.5: Individual Linefit Accuracy counters for 1X2 (Strong 1, Strong 2, Moderate 1, Moderate 2)
+    strong_1_lf_n = strong_1_lf_hits = 0
+    strong_2_lf_n = strong_2_lf_hits = 0
+    mod_1_lf_n = mod_1_lf_hits = 0
+    mod_2_lf_n = mod_2_lf_hits = 0
 
     strong_gd_n = strong_gd_hits = mod_gd_n = mod_gd_hits = 0
     strong_ou_n = strong_ou_hits = strong_o_n = strong_o_hits = strong_u_n = strong_u_hits = 0
     mod_ou_n = mod_ou_hits = mod_o_n = mod_o_hits = mod_u_n = mod_u_hits = 0
 
-    # V9.5: Historical Linefit Accuracy counters for O/U (Strong O&U / Moderate O&U)
-    strong_ou_lf_n = strong_ou_lf_hits = 0
-    mod_ou_lf_n = mod_ou_lf_hits = 0
+    # V9.5: Individual Linefit Accuracy counters for O/U (Strong O, Strong U, Moderate O, Moderate U)
+    strong_o_lf_n = strong_o_lf_hits = 0
+    strong_u_lf_n = strong_u_lf_hits = 0
+    mod_o_lf_n = mod_o_lf_hits = 0
+    mod_u_lf_n = mod_u_lf_hits = 0
 
     strong_xg_n = strong_xg_hits = mod_xg_n = mod_xg_hits = 0
     brier_scores = []
@@ -2392,24 +2399,30 @@ def run_auto_backtest(
             if pred_res == "Home":
                 strong_1_n += 1
                 strong_1_hits += int(res_ok)
-            if pred_res == "Away":
+                if picked_12_lf_payout is not None:
+                    strong_1_lf_n += 1
+                    strong_1_lf_hits += int(picked_12_lf_payout >= 0.1)
+            elif pred_res == "Away":
                 strong_2_n += 1
                 strong_2_hits += int(res_ok)
-            if pred_res in {"Home", "Away"} and picked_12_lf_payout is not None:
-                strong_12_lf_n += 1
-                strong_12_lf_hits += int(picked_12_lf_payout >= 0.1)
+                if picked_12_lf_payout is not None:
+                    strong_2_lf_n += 1
+                    strong_2_lf_hits += int(picked_12_lf_payout >= 0.1)
         elif pred_res_prob >= 0.55:
             mod_1x2_n += 1
             mod_1x2_hits += int(res_ok)
             if pred_res == "Home":
                 mod_1_n += 1
                 mod_1_hits += int(res_ok)
-            if pred_res == "Away":
+                if picked_12_lf_payout is not None:
+                    mod_1_lf_n += 1
+                    mod_1_lf_hits += int(picked_12_lf_payout >= 0.1)
+            elif pred_res == "Away":
                 mod_2_n += 1
                 mod_2_hits += int(res_ok)
-            if pred_res in {"Home", "Away"} and picked_12_lf_payout is not None:
-                mod_12_lf_n += 1
-                mod_12_lf_hits += int(picked_12_lf_payout >= 0.1)
+                if picked_12_lf_payout is not None:
+                    mod_2_lf_n += 1
+                    mod_2_lf_hits += int(picked_12_lf_payout >= 0.1)
 
         actual_ou = "Over 2.5" if total >= 3 else "Under 2.5"
         pred_ou = "Over 2.5" if p["over25"] >= p["under25"] else "Under 2.5"
@@ -2435,24 +2448,30 @@ def run_auto_backtest(
             if pred_ou == "Over 2.5":
                 strong_o_n += 1
                 strong_o_hits += int(ou_ok)
+                if picked_ou_lf_payout is not None:
+                    strong_o_lf_n += 1
+                    strong_o_lf_hits += int(picked_ou_lf_payout >= 0.1)
             else:
                 strong_u_n += 1
                 strong_u_hits += int(ou_ok)
-            if picked_ou_lf_payout is not None:
-                strong_ou_lf_n += 1
-                strong_ou_lf_hits += int(picked_ou_lf_payout >= 0.1)
+                if picked_ou_lf_payout is not None:
+                    strong_u_lf_n += 1
+                    strong_u_lf_hits += int(picked_ou_lf_payout >= 0.1)
         elif pred_ou_prob >= 0.55:
             mod_ou_n += 1
             mod_ou_hits += int(ou_ok)
             if pred_ou == "Over 2.5":
                 mod_o_n += 1
                 mod_o_hits += int(ou_ok)
+                if picked_ou_lf_payout is not None:
+                    mod_o_lf_n += 1
+                    mod_o_lf_hits += int(picked_ou_lf_payout >= 0.1)
             else:
                 mod_u_n += 1
                 mod_u_hits += int(ou_ok)
-            if picked_ou_lf_payout is not None:
-                mod_ou_lf_n += 1
-                mod_ou_lf_hits += int(picked_ou_lf_payout >= 0.1)
+                if picked_ou_lf_payout is not None:
+                    mod_u_lf_n += 1
+                    mod_u_lf_hits += int(picked_ou_lf_payout >= 0.1)
 
         gd_rate = float(pred.get("gd_pred_rate", 0.5))
         fav_actual = float(hg - ag) if est["fav_side"] == "home" else float(ag - hg)
@@ -2507,15 +2526,21 @@ def run_auto_backtest(
             "Overall 1×2 Hit Rate": _fmt_rate(_safe_rate(res_hits, n), n, res_hits),
             "Strong 1×2": _fmt_rate(_safe_rate(strong_1x2_hits, strong_1x2_n), strong_1x2_n, strong_1x2_hits),
             "Strong 1": _fmt_rate(_safe_rate(strong_1_hits, strong_1_n), strong_1_n, strong_1_hits),
+            "Strong 1 Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
+                _safe_rate(strong_1_lf_hits, strong_1_lf_n), strong_1_lf_n, strong_1_lf_hits
+            ),
             "Strong 2": _fmt_rate(_safe_rate(strong_2_hits, strong_2_n), strong_2_n, strong_2_hits),
-            "Strong 1 & 2 Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
-                _safe_rate(strong_12_lf_hits, strong_12_lf_n), strong_12_lf_n, strong_12_lf_hits
+            "Strong 2 Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
+                _safe_rate(strong_2_lf_hits, strong_2_lf_n), strong_2_lf_n, strong_2_lf_hits
             ),
             "Moderate 1×2": _fmt_rate(_safe_rate(mod_1x2_hits, mod_1x2_n), mod_1x2_n, mod_1x2_hits),
             "Moderate 1": _fmt_rate(_safe_rate(mod_1_hits, mod_1_n), mod_1_n, mod_1_hits),
+            "Moderate 1 Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
+                _safe_rate(mod_1_lf_hits, mod_1_lf_n), mod_1_lf_n, mod_1_lf_hits
+            ),
             "Moderate 2": _fmt_rate(_safe_rate(mod_2_hits, mod_2_n), mod_2_n, mod_2_hits),
-            "Moderate 1 & 2 Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
-                _safe_rate(mod_12_lf_hits, mod_12_lf_n), mod_12_lf_n, mod_12_lf_hits
+            "Moderate 2 Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
+                _safe_rate(mod_2_lf_hits, mod_2_lf_n), mod_2_lf_n, mod_2_lf_hits
             ),
             "Strong Goal Difference": _fmt_rate(_safe_rate(strong_gd_hits, strong_gd_n), strong_gd_n, strong_gd_hits),
             "Moderate Goal Difference": _fmt_rate(_safe_rate(mod_gd_hits, mod_gd_n), mod_gd_n, mod_gd_hits),
@@ -2524,15 +2549,21 @@ def run_auto_backtest(
             "Overall O/U Hit Rate": _fmt_rate(_safe_rate(ou_hits, n), n, ou_hits),
             "Strong O/U": _fmt_rate(_safe_rate(strong_ou_hits, strong_ou_n), strong_ou_n, strong_ou_hits),
             "Strong O": _fmt_rate(_safe_rate(strong_o_hits, strong_o_n), strong_o_n, strong_o_hits),
+            "Strong O Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
+                _safe_rate(strong_o_lf_hits, strong_o_lf_n), strong_o_lf_n, strong_o_lf_hits
+            ),
             "Strong U": _fmt_rate(_safe_rate(strong_u_hits, strong_u_n), strong_u_n, strong_u_hits),
-            "Strong O & U Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
-                _safe_rate(strong_ou_lf_hits, strong_ou_lf_n), strong_ou_lf_n, strong_ou_lf_hits
+            "Strong U Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
+                _safe_rate(strong_u_lf_hits, strong_u_lf_n), strong_u_lf_n, strong_u_lf_hits
             ),
             "Moderate O/U": _fmt_rate(_safe_rate(mod_ou_hits, mod_ou_n), mod_ou_n, mod_ou_hits),
             "Moderate O": _fmt_rate(_safe_rate(mod_o_hits, mod_o_n), mod_o_n, mod_o_hits),
+            "Moderate O Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
+                _safe_rate(mod_o_lf_hits, mod_o_lf_n), mod_o_lf_n, mod_o_lf_hits
+            ),
             "Moderate U": _fmt_rate(_safe_rate(mod_u_hits, mod_u_n), mod_u_n, mod_u_hits),
-            "Moderate O & U Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
-                _safe_rate(mod_ou_lf_hits, mod_ou_lf_n), mod_ou_lf_n, mod_ou_lf_hits
+            "Moderate U Linefit Accuracy (ကြေးကိုက်%)": _fmt_rate(
+                _safe_rate(mod_u_lf_hits, mod_u_lf_n), mod_u_lf_n, mod_u_lf_hits
             ),
             "Strong Expected Goals": _fmt_rate(_safe_rate(strong_xg_hits, strong_xg_n), strong_xg_n, strong_xg_hits),
             "Moderate Expected Goals": _fmt_rate(_safe_rate(mod_xg_hits, mod_xg_n), mod_xg_n, mod_xg_hits),
@@ -2858,8 +2889,10 @@ def _sync_comp_session_state(comp_code: str, profile: Dict[str, float]) -> None:
 
 
 def main() -> None:
-    st.title("⚽ Football Prediction Dashboard V9.5")
-    st.caption(f"Model: `{MODEL_VERSION}` • Walk-Forward Calibration + Real Body/Goal Line Filters + Myanmar Odds (±30/±60)")
+    if LOGO_PATH.exists():
+        st.image(str(LOGO_PATH), width=140)
+    else:
+        st.warning("`logo.jpg` ကို repository folder ထဲတွင် မတွေ့ရှိပါ။")
 
     with st.sidebar:
         st.header("🔑 API Keys")
@@ -2874,7 +2907,7 @@ def main() -> None:
         saved_comp_cfg = load_saved_league_settings().get(comp_code) or {}
         if comp_code == "PL":
             st.success(
-                "🏴󠁧󠁢󠁥󠁮󠁧󠁿 **PL Dedicated Tuning Active:** Home Elo Adv `34`, Elo Exp `0.12`, "
+                "🏴U+E007F **PL Dedicated Tuning Active:** Home Elo Adv `34`, Elo Exp `0.12`, "
                 "Attack Pow `0.55`, Shrink `0.30`, Blend `0.00`, Warmup `20`, Cal Holdout `20`"
             )
         if saved_comp_cfg:
