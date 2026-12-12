@@ -1,6 +1,13 @@
 from __future__ import annotations
 
-"""Professional Football Prediction Dashboard V9.5 (PL Advanced Calibration + Walk-Forward + Floor Whole-Number Myanmar Odds ±30/±60 + Real Line Fit Filters + MMT S1+SO + Individual Historical Linefit Accuracy Rows) Providers: - football-data.org v4: fixtures, finished results (Matchday 1+), standings - The Odds API v4: multi-region h2h, spreads (Asian Handicap), and totals odds - Live Football API v1: match injuries, lineups, and match details """
+"""Professional Football Prediction Dashboard V9.5
+(PL Advanced Calibration + Walk-Forward + Floor Whole-Number Myanmar Odds ±30/±60 + Real Line Fit Filters + MMT S1+SO + Individual Historical Linefit Accuracy Rows)
+
+Providers:
+- football-data.org v4: fixtures, finished results (Matchday 1+), standings
+- The Odds API v4: multi-region h2h, spreads (Asian Handicap), and totals odds
+- Live Football API v1: match injuries, lineups, and match details
+"""
 
 import html
 import json
@@ -57,13 +64,41 @@ SETTINGS_FILE_PATH = BASE_DIR / "league_settings_cache.json"
 BODY_JUICE_PER_GOAL = 60.0
 GOAL_JUICE_PER_GOAL = 120.0
 
-# Dedicated tuning profile for Premier League (PL) based on 2026-27 backtest calibration
+# Dedicated tuning profiles per league (other limits kept at 0)
 LEAGUE_PROFILES: Dict[str, Dict[str, float]] = {
     "PL": {
-        "home_elo_advantage": 34.0,
-        "elo_exp": 0.12,
-        "attack_power": 0.55,
-        "calibration_shrink": 0.30,
+        "home_elo_advantage": 50.0,
+        "elo_exp": 0.24,
+        "attack_power": 0.65,
+        "calibration_shrink": 0.32,
+        "market_blend": 0.0,
+        "min_strong_prob": 0.60,
+        "home_tac": 0.0,
+        "away_tac": 0.0,
+        "inj_pen_h": 0.0,
+        "inj_pen_a": 0.0,
+        "warmup_matches": 10.0,
+        "calibration_holdout": 20.0,
+    },
+    "ELC": {
+        "home_elo_advantage": 50.0,
+        "elo_exp": 0.22,
+        "attack_power": 0.75,
+        "calibration_shrink": 0.22,
+        "market_blend": 0.0,
+        "min_strong_prob": 0.60,
+        "home_tac": 0.0,
+        "away_tac": 0.0,
+        "inj_pen_h": 0.0,
+        "inj_pen_a": 0.0,
+        "warmup_matches": 10.0,
+        "calibration_holdout": 25.0,
+    },
+    "BL1": {
+        "home_elo_advantage": 50.0,
+        "elo_exp": 0.22,
+        "attack_power": 0.75,
+        "calibration_shrink": 0.15,
         "market_blend": 0.0,
         "min_strong_prob": 0.62,
         "home_tac": 0.0,
@@ -71,6 +106,34 @@ LEAGUE_PROFILES: Dict[str, Dict[str, float]] = {
         "inj_pen_h": 0.0,
         "inj_pen_a": 0.0,
         "warmup_matches": 20.0,
+        "calibration_holdout": 30.0,
+    },
+    "SA": {
+        "home_elo_advantage": 50.0,
+        "elo_exp": 0.14,
+        "attack_power": 0.65,
+        "calibration_shrink": 0.32,
+        "market_blend": 0.0,
+        "min_strong_prob": 0.64,
+        "home_tac": 0.0,
+        "away_tac": 0.0,
+        "inj_pen_h": 0.0,
+        "inj_pen_a": 0.0,
+        "warmup_matches": 20.0,
+        "calibration_holdout": 25.0,
+    },
+    "PD": {
+        "home_elo_advantage": 50.0,
+        "elo_exp": 0.22,
+        "attack_power": 0.65,
+        "calibration_shrink": 0.22,
+        "market_blend": 0.0,
+        "min_strong_prob": 0.62,
+        "home_tac": 0.0,
+        "away_tac": 0.0,
+        "inj_pen_h": 0.0,
+        "inj_pen_a": 0.0,
+        "warmup_matches": 10.0,
         "calibration_holdout": 20.0,
     },
 }
@@ -599,7 +662,12 @@ def error_message(response: requests.Response) -> str:
     return f"{base} {detail}" if detail else base
 
 
-def http_json( url: str, *, headers: Optional[Dict[str, str]] = None, params: Optional[Dict[str, Any]] = None, ) -> Tuple[Optional[Any], Optional[str], Dict[str, str]]:
+def http_json(
+    url: str,
+    *,
+    headers: Optional[Dict[str, str]] = None,
+    params: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[Any], Optional[str], Dict[str, str]]:
     try:
         response = requests.get(url, headers=headers, params=params, timeout=REQUEST_TIMEOUT)
         response_headers = {k.lower(): v for k, v in response.headers.items()}
@@ -642,8 +710,16 @@ def floor_whole_line(raw_line: float, min_line: int = 0, max_line: int = 6) -> i
     return int(clamp(floored, min_line, max_line))
 
 
-def adjust_juice_for_whole_line( base_juice: int, raw_line: float, whole_line: int, juice_per_goal: float, ) -> int:
-    """Adjust juice using separate parity rates: - Body: ±30 per 0.5 line (juice_per_goal = 60.0) - Goal: ±60 per 0.5 line (juice_per_goal = 120.0) """
+def adjust_juice_for_whole_line(
+    base_juice: int,
+    raw_line: float,
+    whole_line: int,
+    juice_per_goal: float,
+) -> int:
+    """Adjust juice using separate parity rates:
+    - Body: ±30 per 0.5 line (juice_per_goal = 60.0)
+    - Goal: ±60 per 0.5 line (juice_per_goal = 120.0)
+    """
     line_diff = abs(float(raw_line)) - float(whole_line)
     juice_shift = round((line_diff * juice_per_goal) / 5.0) * 5
     adjusted = int(base_juice) - int(juice_shift)
@@ -658,7 +734,14 @@ def format_myanmar_odds_token(whole_line: int, juice: int) -> str:
     return f"{line_str}{sign}{abs(juice)}"
 
 
-def format_whole_odds_with_ref( prefix_label: str, whole_line: int, juice: int, raw_line: float, ref_prefix: str = "", is_est: bool = False, ) -> str:
+def format_whole_odds_with_ref(
+    prefix_label: str,
+    whole_line: int,
+    juice: int,
+    raw_line: float,
+    ref_prefix: str = "",
+    is_est: bool = False,
+) -> str:
     token = format_myanmar_odds_token(whole_line, juice)
     ref_str = f"{ref_prefix}{format_ref_line(raw_line)}"
     est_suffix = " (Est.)" if is_est else ""
@@ -687,7 +770,14 @@ def evaluate_totals_payout(total_goals: float, goal_line_whole: int, juice: int,
     return -100.0
 
 
-def _evaluate_picked_side_body_payout( picked_side: str, hg: int, ag: int, fav_side: str, body_line: int, body_juice: int, ) -> Optional[float]:
+def _evaluate_picked_side_body_payout(
+    picked_side: str,
+    hg: int,
+    ag: int,
+    fav_side: str,
+    body_line: int,
+    body_juice: int,
+) -> Optional[float]:
     """Evaluate handicap payout for the picked 1X2 side ('home' or 'away'). Returns None on exact push."""
     fav_gd = float(hg - ag) if fav_side == "home" else float(ag - hg)
     fav_payout = evaluate_asian_handicap_payout(fav_gd, body_line, body_juice)
@@ -698,7 +788,12 @@ def _evaluate_picked_side_body_payout( picked_side: str, hg: int, ag: int, fav_s
     return -fav_payout
 
 
-def _evaluate_picked_side_totals_payout( picked_ou: str, total_goals: int, goal_line: int, goal_juice: int, ) -> Optional[float]:
+def _evaluate_picked_side_totals_payout(
+    picked_ou: str,
+    total_goals: int,
+    goal_line: int,
+    goal_juice: int,
+) -> Optional[float]:
     """Evaluate totals payout for picked side ('Over 2.5' or 'Under 2.5'). Returns None on exact push."""
     side = "over" if "over" in picked_ou.lower() else "under"
     eff_juice = goal_juice if side == "over" else -goal_juice
@@ -708,8 +803,19 @@ def _evaluate_picked_side_totals_payout( picked_ou: str, total_goals: int, goal_
     return payout
 
 
-def derive_model_myanmar_lines( matrix: np.ndarray, home_name: str, away_name: str, home_win_prob: float, away_win_prob: float, expected_gd: float, expected_total_goals: float, ) -> Dict[str, Any]:
-    """Derive Floor Whole-Number Model Implied Myanmar Body Line (±30) & Goal Line (±60): - Favorite team is always chosen from the higher win-probability side (home_win_prob vs away_win_prob). - Whole line always takes the lower integer (floor) and shifts remaining fraction into juice. """
+def derive_model_myanmar_lines(
+    matrix: np.ndarray,
+    home_name: str,
+    away_name: str,
+    home_win_prob: float,
+    away_win_prob: float,
+    expected_gd: float,
+    expected_total_goals: float,
+) -> Dict[str, Any]:
+    """Derive Floor Whole-Number Model Implied Myanmar Body Line (±30) & Goal Line (±60):
+    - Favorite team is always chosen from the higher win-probability side (home_win_prob vs away_win_prob).
+    - Whole line always takes the lower integer (floor) and shifts remaining fraction into juice.
+    """
     fav_side = "home" if home_win_prob >= away_win_prob else "away"
     fav_team = home_name if fav_side == "home" else away_name
     fav_short = short_team_label(fav_team)
@@ -797,7 +903,12 @@ def derive_model_myanmar_lines( matrix: np.ndarray, home_name: str, away_name: s
     }
 
 
-def compute_matrix_handicap_fit( matrix: np.ndarray, fav_side: str, body_line: int, body_juice: int, ) -> Dict[str, float]:
+def compute_matrix_handicap_fit(
+    matrix: np.ndarray,
+    fav_side: str,
+    body_line: int,
+    body_juice: int,
+) -> Dict[str, float]:
     """Compute win/profit probability (+0.1 to +100), full cover probability, and expected payout %."""
     profit_prob = 0.0
     full_cover_prob = 0.0
@@ -829,7 +940,12 @@ def compute_matrix_handicap_fit( matrix: np.ndarray, fav_side: str, body_line: i
     }
 
 
-def compute_matrix_totals_fit( matrix: np.ndarray, goal_line: int, goal_juice: int, side: str = "over", ) -> Dict[str, float]:
+def compute_matrix_totals_fit(
+    matrix: np.ndarray,
+    goal_line: int,
+    goal_juice: int,
+    side: str = "over",
+) -> Dict[str, float]:
     """Compute win/profit probability (+0.1 to +100), full cover probability, and expected payout %."""
     profit_prob = 0.0
     full_cover_prob = 0.0
@@ -861,7 +977,16 @@ def compute_matrix_totals_fit( matrix: np.ndarray, goal_line: int, goal_juice: i
     }
 
 
-def evaluate_real_body_line_filter( fav_side: str, fav_win_prob: float, expected_gd: float, body_line: int, body_juice: int, body_fit: Dict[str, float], win_by_2plus_prob: float, min_strong_prob: float = 0.62, ) -> Dict[str, Any]:
+def evaluate_real_body_line_filter(
+    fav_side: str,
+    fav_win_prob: float,
+    expected_gd: float,
+    body_line: int,
+    body_juice: int,
+    body_fit: Dict[str, float],
+    win_by_2plus_prob: float,
+    min_strong_prob: float = 0.62,
+) -> Dict[str, Any]:
     """Filter Body/Handicap picks against actual whole-number line (e.g. line=1 needs 2+ goal margin for full win)."""
     profit_prob = float(body_fit.get("profit_prob", 0.0))
     full_cover = float(body_fit.get("full_cover_prob", 0.0))
@@ -905,7 +1030,16 @@ def evaluate_real_body_line_filter( fav_side: str, fav_win_prob: float, expected
     }
 
 
-def evaluate_real_goal_line_filter( p_over25: float, p_under25: float, expected_total_goals: float, goal_line: int, goal_juice: int, goal_fit: Dict[str, float], ou_side: str = "over", min_strong_prob: float = 0.62, ) -> Dict[str, Any]:
+def evaluate_real_goal_line_filter(
+    p_over25: float,
+    p_under25: float,
+    expected_total_goals: float,
+    goal_line: int,
+    goal_juice: int,
+    goal_fit: Dict[str, float],
+    ou_side: str = "over",
+    min_strong_prob: float = 0.62,
+) -> Dict[str, Any]:
     """Filter Totals picks against the actual whole-number goal line (e.g. line=4 needs 5+ goals for full Over win)."""
     profit_prob = float(goal_fit.get("profit_prob", 0.0))
     full_cover = float(goal_fit.get("full_cover_prob", 0.0))
@@ -989,7 +1123,11 @@ def fetch_fixtures(competition_code: str, api_key: str, date_from: str, date_to:
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_finished_matches( competition_code: str, api_key: str, season_year: int = DEFAULT_SEASON_YEAR, ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+def fetch_finished_matches(
+    competition_code: str,
+    api_key: str,
+    season_year: int = DEFAULT_SEASON_YEAR,
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """Fetch all FINISHED matches starting from Matchday 1 of the target season."""
     if not api_key:
         return [], "Football-data.org API key is not configured."
@@ -1196,7 +1334,14 @@ def parse_global_odds(event: Optional[Dict[str, Any]], home: str, away: str) -> 
     return result
 
 
-def resolve_myanmar_odds_bundle( odds_parsed: Dict[str, Any], model: Dict[str, Any], home_name: str, away_name: str, odds_fetched: bool, min_strong_prob: float = 0.62, ) -> Dict[str, Any]:
+def resolve_myanmar_odds_bundle(
+    odds_parsed: Dict[str, Any],
+    model: Dict[str, Any],
+    home_name: str,
+    away_name: str,
+    odds_fetched: bool,
+    min_strong_prob: float = 0.62,
+) -> Dict[str, Any]:
     """Build Floor Whole-Number Myanmar Body Line (±30) & Goal Line (±60) with Real Line Fit Evaluation."""
     est = model["implied_myanmar"]
     p = model["probabilities"]
@@ -1383,7 +1528,11 @@ def build_value_bets(model: Dict[str, Any], odds: Dict[str, Any]) -> List[Dict[s
 # -----------------------------
 
 
-def live_football_get( api_key: str, endpoint: str, params: Optional[Dict[str, Any]] = None, ) -> Tuple[Optional[Any], Optional[str]]:
+def live_football_get(
+    api_key: str,
+    endpoint: str,
+    params: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[Any], Optional[str]]:
     if not api_key:
         return None, "Live Football API key is not configured."
     query_params = dict(params or {})
@@ -1455,7 +1604,14 @@ def _extract_fixture_teams(item: Dict[str, Any]) -> Tuple[Optional[str], Optiona
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def fetch_live_football_team_news( api_key: str, league_slug: str, utc_date_str: str, local_date_str: str, home_name: str, away_name: str, ) -> Dict[str, Any]:
+def fetch_live_football_team_news(
+    api_key: str,
+    league_slug: str,
+    utc_date_str: str,
+    local_date_str: str,
+    home_name: str,
+    away_name: str,
+) -> Dict[str, Any]:
     result: Dict[str, Any] = {
         "match_id": None,
         "matched_date": None,
@@ -1648,7 +1804,11 @@ def _dixon_coles_tau(x: int, y: int, lam_x: float, lam_y: float, rho: float) -> 
     return 1.0
 
 
-def build_ratings_and_xg_stats( finished_matches: List[Dict[str, Any]], attack_power: float = DEFAULT_ATTACK_POWER, home_elo_advantage: float = DEFAULT_HOME_ELO_ADVANTAGE, ) -> Dict[str, Any]:
+def build_ratings_and_xg_stats(
+    finished_matches: List[Dict[str, Any]],
+    attack_power: float = DEFAULT_ATTACK_POWER,
+    home_elo_advantage: float = DEFAULT_HOME_ELO_ADVANTAGE,
+) -> Dict[str, Any]:
     elo: Dict[str, float] = {}
     last_played: Dict[str, datetime] = {}
 
@@ -1729,7 +1889,14 @@ def _team_venue_rate(values: List[float], fallback: float, window: int = 12) -> 
     return (weighted_avg * len(recent) + fallback * prior_weight) / (len(recent) + prior_weight)
 
 
-def calibrate_probabilities( home_win: float, draw: float, away_win: float, over25: float, under25: float, shrink: float = DEFAULT_CALIBRATION_SHRINK, ) -> Tuple[float, float, float, float, float]:
+def calibrate_probabilities(
+    home_win: float,
+    draw: float,
+    away_win: float,
+    over25: float,
+    under25: float,
+    shrink: float = DEFAULT_CALIBRATION_SHRINK,
+) -> Tuple[float, float, float, float, float]:
     s = clamp(shrink, 0.0, 0.55)
     cal_h = (1.0 - s) * home_win + s * 0.37
     cal_d = (1.0 - s) * draw + s * 0.27
@@ -1745,7 +1912,16 @@ def calibrate_probabilities( home_win: float, draw: float, away_win: float, over
     return cal_h, cal_d, cal_a, cal_o, cal_u
 
 
-def _compute_gd_and_xg_rates( matrix: np.ndarray, lam_home: float, lam_away: float, home_win: float, draw: float, away_win: float, over25: float, under25: float, ) -> Tuple[float, float, float, float]:
+def _compute_gd_and_xg_rates(
+    matrix: np.ndarray,
+    lam_home: float,
+    lam_away: float,
+    home_win: float,
+    draw: float,
+    away_win: float,
+    over25: float,
+    under25: float,
+) -> Tuple[float, float, float, float]:
     """Compute Goal Difference & Expected Goals prediction probabilities from score matrix."""
     expected_gd = lam_home - lam_away
     expected_total_goals = lam_home + lam_away
@@ -1878,7 +2054,22 @@ def _expected_calibration_error(conf: List[float], hits: List[float], bins: int 
     return ece
 
 
-def predict_match( home_name: str, away_name: str, kickoff_dt: Optional[datetime], ratings_data: Dict[str, Any], *, home_tactical_adj: float = 0.0, away_tactical_adj: float = 0.0, odds_blend_weight: float = 0.0, odds_parsed: Optional[Dict[str, Any]] = None, injury_penalty_home: float = 0.0, injury_penalty_away: float = 0.0, calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK, elo_exp: float = DEFAULT_ELO_EXP, calibrator: Optional[Dict[str, float]] = None, ) -> Dict[str, Any]:
+def predict_match(
+    home_name: str,
+    away_name: str,
+    kickoff_dt: Optional[datetime],
+    ratings_data: Dict[str, Any],
+    *,
+    home_tactical_adj: float = 0.0,
+    away_tactical_adj: float = 0.0,
+    odds_blend_weight: float = 0.0,
+    odds_parsed: Optional[Dict[str, Any]] = None,
+    injury_penalty_home: float = 0.0,
+    injury_penalty_away: float = 0.0,
+    calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK,
+    elo_exp: float = DEFAULT_ELO_EXP,
+    calibrator: Optional[Dict[str, float]] = None,
+) -> Dict[str, Any]:
     h_key, a_key = normalize_team(home_name), normalize_team(away_name)
     elo_map = ratings_data["elo"]
     last_played = ratings_data["last_played"]
@@ -2095,7 +2286,16 @@ def _fmt_rate(val: Optional[float], count: int, hits: Optional[int] = None) -> s
     return f"{val * 100:.1f}% ({count})"
 
 
-def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: float = DEFAULT_ATTACK_POWER, warmup_matches: int = DEFAULT_WARMUP_MATCHES, calibration_holdout: int = DEFAULT_CALIBRATION_HOLDOUT, min_strong_prob: float = 0.62, calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK, home_elo_advantage: float = DEFAULT_HOME_ELO_ADVANTAGE, elo_exp: float = DEFAULT_ELO_EXP, ) -> Dict[str, Any]:
+def run_auto_backtest(
+    finished_matches: List[Dict[str, Any]],
+    attack_power: float = DEFAULT_ATTACK_POWER,
+    warmup_matches: int = DEFAULT_WARMUP_MATCHES,
+    calibration_holdout: int = DEFAULT_CALIBRATION_HOLDOUT,
+    min_strong_prob: float = 0.62,
+    calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK,
+    home_elo_advantage: float = DEFAULT_HOME_ELO_ADVANTAGE,
+    elo_exp: float = DEFAULT_ELO_EXP,
+) -> Dict[str, Any]:
     """Chronological walk-forward: warmup -> calibration holdout -> untouched evaluation."""
     valid = []
     for m in sorted(finished_matches, key=lambda x: (x.get("utcDate", ""), x.get("matchday") or 0)):
@@ -2185,7 +2385,6 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
     strong_1x2_n = strong_1x2_hits = strong_1_n = strong_1_hits = strong_2_n = strong_2_hits = 0
     mod_1x2_n = mod_1x2_hits = mod_1_n = mod_1_hits = mod_2_n = mod_2_hits = 0
 
-    # V9.5: Individual Linefit Accuracy counters for 1X2 (Strong 1, Strong 2, Moderate 1, Moderate 2)
     strong_1_lf_n = strong_1_lf_hits = 0
     strong_2_lf_n = strong_2_lf_hits = 0
     mod_1_lf_n = mod_1_lf_hits = 0
@@ -2195,7 +2394,6 @@ def run_auto_backtest( finished_matches: List[Dict[str, Any]], attack_power: flo
     strong_ou_n = strong_ou_hits = strong_o_n = strong_o_hits = strong_u_n = strong_u_hits = 0
     mod_ou_n = mod_ou_hits = mod_o_n = mod_o_hits = mod_u_n = mod_u_hits = 0
 
-    # V9.5: Individual Linefit Accuracy counters for O/U (Strong O, Strong U, Moderate O, Moderate U)
     strong_o_lf_n = strong_o_lf_hits = 0
     strong_u_lf_n = strong_u_lf_hits = 0
     mod_o_lf_n = mod_o_lf_hits = 0
@@ -2512,7 +2710,18 @@ def _fit_verdict_text(profit_prob: float, exp_payout: float) -> str:
     return f"ကြေးမကိုက်နိုင်ပါ / ကြေးပြင်းသည် (အမြတ်ရနိုင်ခြေ {profit_prob*100:.1f}%, Exp Payout {exp_payout:+.1f}%)"
 
 
-def build_detailed_burmese_analysis( home_name: str, away_name: str, model: Dict[str, Any], odds_parsed: Dict[str, Any], value_bets: List[Dict[str, Any]], myanmar_bundle: Dict[str, Any], team_news_summary: Dict[str, Any], odds_fetched: bool, live_fetched: bool, min_strong_prob: float = 0.62, ) -> str:
+def build_detailed_burmese_analysis(
+    home_name: str,
+    away_name: str,
+    model: Dict[str, Any],
+    odds_parsed: Dict[str, Any],
+    value_bets: List[Dict[str, Any]],
+    myanmar_bundle: Dict[str, Any],
+    team_news_summary: Dict[str, Any],
+    odds_fetched: bool,
+    live_fetched: bool,
+    min_strong_prob: float = 0.62,
+) -> str:
     p = model["probabilities"]
     gd = model["expected_gd"]
     lam_h = model["lam_home"]
@@ -2750,10 +2959,12 @@ def main() -> None:
         comp_code = LEAGUES[league_name]["football_data"]
         profile = get_league_profile(comp_code)
         saved_comp_cfg = load_saved_league_settings().get(comp_code) or {}
-        if comp_code == "PL":
+        if comp_code in LEAGUE_PROFILES:
             st.success(
-                "🏴U+E007F **PL Dedicated Tuning Active:** Home Elo Adv `34`, Elo Exp `0.12`, "
-                "Attack Pow `0.55`, Shrink `0.30`, Blend `0.00`, Warmup `20`, Cal Holdout `20`"
+                f"**{league_name} ({comp_code}) Tuning Active:** Atk Pow `{profile['attack_power']:.2f}`, "
+                f"Elo Exp `{profile['elo_exp']:.2f}`, Shrink `{profile['calibration_shrink']:.2f}`, "
+                f"Min Strong `{profile['min_strong_prob']:.2f}`, Warmup `{int(profile['warmup_matches'])}`, "
+                f"Cal Holdout `{int(profile['calibration_holdout'])}`"
             )
         if saved_comp_cfg:
             st.info(f"💾 `{comp_code}` အတွက် သိမ်းထားသော Manual Limit များကို အသုံးပြုထားပါသည်။")
