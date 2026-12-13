@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 """Professional Football Prediction Dashboard V9.5
-(PL Advanced Calibration + Walk-Forward + Floor Whole-Number Myanmar Odds ±30/±60 + Real Line Fit Filters + MMT S1+SO + Individual Historical Linefit Accuracy Rows)
+(PL Advanced Calibration + Walk-Forward + Floor Whole-Number Myanmar Odds ±30/±60 + Real Line Fit Filters + MMT S1+SO + Individual Historical Linefit Accuracy Rows + Separate 1x2 & O/U No-Bet Thresholds)
 
 Providers:
 - football-data.org v4: fixtures, finished results (Matchday 1+), standings
@@ -40,13 +40,15 @@ FOOTBALL_DATA_BASE = "https://api.football-data.org/v4"
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 LIVE_FOOTBALL_API_BASE = "https://live-football-api.com/api/v1"
 REQUEST_TIMEOUT = 18
-MODEL_VERSION = "elo-dixon-coles-v9.5-individual-linefit-rows"
+MODEL_VERSION = "elo-dixon-coles-v9.5-separate-nobet-thresholds"
 DIXON_COLES_RHO = -0.05
 DEFAULT_HOME_ELO_ADVANTAGE = 50.0
 DEFAULT_ELO_EXP = 0.22
 DEFAULT_ATTACK_POWER = 0.65
 DEFAULT_CALIBRATION_SHRINK = 0.22
 DEFAULT_MARKET_BLEND = 0.0
+DEFAULT_MIN_MODERATE_1X2_PROB = 0.55
+DEFAULT_MIN_MODERATE_OU_PROB = 0.55
 DEFAULT_MIN_STRONG_PROB = 0.62
 DEFAULT_HOME_TAC = 0.0
 DEFAULT_AWAY_TAC = 0.0
@@ -64,76 +66,22 @@ SETTINGS_FILE_PATH = BASE_DIR / "league_settings_cache.json"
 BODY_JUICE_PER_GOAL = 60.0
 GOAL_JUICE_PER_GOAL = 120.0
 
-# Dedicated tuning profiles per league (other limits kept at 0)
+# Dedicated tuning profile for Premier League (PL) based on 2026-27 backtest calibration
 LEAGUE_PROFILES: Dict[str, Dict[str, float]] = {
     "PL": {
-        "home_elo_advantage": 50.0,
-        "elo_exp": 0.24,
-        "attack_power": 0.65,
-        "calibration_shrink": 0.32,
+        "home_elo_advantage": 34.0,
+        "elo_exp": 0.12,
+        "attack_power": 0.55,
+        "calibration_shrink": 0.30,
         "market_blend": 0.0,
-        "min_strong_prob": 0.60,
-        "home_tac": 0.0,
-        "away_tac": 0.0,
-        "inj_pen_h": 0.0,
-        "inj_pen_a": 0.0,
-        "warmup_matches": 10.0,
-        "calibration_holdout": 20.0,
-    },
-    "ELC": {
-        "home_elo_advantage": 50.0,
-        "elo_exp": 0.22,
-        "attack_power": 0.75,
-        "calibration_shrink": 0.22,
-        "market_blend": 0.0,
-        "min_strong_prob": 0.60,
-        "home_tac": 0.0,
-        "away_tac": 0.0,
-        "inj_pen_h": 0.0,
-        "inj_pen_a": 0.0,
-        "warmup_matches": 10.0,
-        "calibration_holdout": 25.0,
-    },
-    "BL1": {
-        "home_elo_advantage": 50.0,
-        "elo_exp": 0.22,
-        "attack_power": 0.75,
-        "calibration_shrink": 0.15,
-        "market_blend": 0.0,
+        "min_moderate_1x2_prob": 0.55,
+        "min_moderate_ou_prob": 0.55,
         "min_strong_prob": 0.62,
         "home_tac": 0.0,
         "away_tac": 0.0,
         "inj_pen_h": 0.0,
         "inj_pen_a": 0.0,
         "warmup_matches": 20.0,
-        "calibration_holdout": 30.0,
-    },
-    "SA": {
-        "home_elo_advantage": 50.0,
-        "elo_exp": 0.14,
-        "attack_power": 0.65,
-        "calibration_shrink": 0.32,
-        "market_blend": 0.0,
-        "min_strong_prob": 0.64,
-        "home_tac": 0.0,
-        "away_tac": 0.0,
-        "inj_pen_h": 0.0,
-        "inj_pen_a": 0.0,
-        "warmup_matches": 20.0,
-        "calibration_holdout": 25.0,
-    },
-    "PD": {
-        "home_elo_advantage": 50.0,
-        "elo_exp": 0.22,
-        "attack_power": 0.65,
-        "calibration_shrink": 0.22,
-        "market_blend": 0.0,
-        "min_strong_prob": 0.62,
-        "home_tac": 0.0,
-        "away_tac": 0.0,
-        "inj_pen_h": 0.0,
-        "inj_pen_a": 0.0,
-        "warmup_matches": 10.0,
         "calibration_holdout": 20.0,
     },
 }
@@ -373,6 +321,8 @@ SETTING_KEYS: Tuple[str, ...] = (
     "elo_exp",
     "calibration_shrink",
     "market_blend",
+    "min_moderate_1x2_prob",
+    "min_moderate_ou_prob",
     "min_strong_prob",
     "home_tac",
     "away_tac",
@@ -395,6 +345,8 @@ def get_default_league_profile(comp_code: str) -> Dict[str, float]:
         "attack_power": DEFAULT_ATTACK_POWER,
         "calibration_shrink": DEFAULT_CALIBRATION_SHRINK,
         "market_blend": DEFAULT_MARKET_BLEND,
+        "min_moderate_1x2_prob": DEFAULT_MIN_MODERATE_1X2_PROB,
+        "min_moderate_ou_prob": DEFAULT_MIN_MODERATE_OU_PROB,
         "min_strong_prob": DEFAULT_MIN_STRONG_PROB,
         "home_tac": DEFAULT_HOME_TAC,
         "away_tac": DEFAULT_AWAY_TAC,
@@ -2266,10 +2218,14 @@ def predict_match(
     }
 
 
-def _rate_tier_label(prob: float, min_strong_prob: float = 0.62) -> str:
+def _rate_tier_label(
+    prob: float,
+    min_strong_prob: float = 0.62,
+    min_moderate_prob: float = 0.55,
+) -> str:
     if prob >= min_strong_prob:
         return "Strong"
-    if prob >= 0.55:
+    if prob >= min_moderate_prob:
         return "Moderate"
     return "Weak"
 
@@ -2291,6 +2247,8 @@ def run_auto_backtest(
     attack_power: float = DEFAULT_ATTACK_POWER,
     warmup_matches: int = DEFAULT_WARMUP_MATCHES,
     calibration_holdout: int = DEFAULT_CALIBRATION_HOLDOUT,
+    min_moderate_1x2_prob: float = DEFAULT_MIN_MODERATE_1X2_PROB,
+    min_moderate_ou_prob: float = DEFAULT_MIN_MODERATE_OU_PROB,
     min_strong_prob: float = 0.62,
     calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK,
     home_elo_advantage: float = DEFAULT_HOME_ELO_ADVANTAGE,
@@ -2385,6 +2343,7 @@ def run_auto_backtest(
     strong_1x2_n = strong_1x2_hits = strong_1_n = strong_1_hits = strong_2_n = strong_2_hits = 0
     mod_1x2_n = mod_1x2_hits = mod_1_n = mod_1_hits = mod_2_n = mod_2_hits = 0
 
+    # V9.5: Individual Linefit Accuracy counters for 1X2 (Strong 1, Strong 2, Moderate 1, Moderate 2)
     strong_1_lf_n = strong_1_lf_hits = 0
     strong_2_lf_n = strong_2_lf_hits = 0
     mod_1_lf_n = mod_1_lf_hits = 0
@@ -2394,6 +2353,7 @@ def run_auto_backtest(
     strong_ou_n = strong_ou_hits = strong_o_n = strong_o_hits = strong_u_n = strong_u_hits = 0
     mod_ou_n = mod_ou_hits = mod_o_n = mod_o_hits = mod_u_n = mod_u_hits = 0
 
+    # V9.5: Individual Linefit Accuracy counters for O/U (Strong O, Strong U, Moderate O, Moderate U)
     strong_o_lf_n = strong_o_lf_hits = 0
     strong_u_lf_n = strong_u_lf_hits = 0
     mod_o_lf_n = mod_o_lf_hits = 0
@@ -2409,6 +2369,9 @@ def run_auto_backtest(
     res_flags = []
     ou_flags = []
     rows = []
+
+    eff_mod_1x2 = min(float(min_moderate_1x2_prob), float(min_strong_prob))
+    eff_mod_ou = min(float(min_moderate_ou_prob), float(min_strong_prob))
 
     for m in test_set:
         snapshot = build_ratings_and_xg_stats(history, attack_power=attack_power, home_elo_advantage=home_elo_advantage)
@@ -2462,7 +2425,7 @@ def run_auto_backtest(
                 if picked_12_lf_payout is not None:
                     strong_2_lf_n += 1
                     strong_2_lf_hits += int(picked_12_lf_payout >= 0.1)
-        elif pred_res_prob >= 0.55:
+        elif pred_res_prob >= eff_mod_1x2:
             mod_1x2_n += 1
             mod_1x2_hits += int(res_ok)
             if pred_res == "Home":
@@ -2511,7 +2474,7 @@ def run_auto_backtest(
                 if picked_ou_lf_payout is not None:
                     strong_u_lf_n += 1
                     strong_u_lf_hits += int(picked_ou_lf_payout >= 0.1)
-        elif pred_ou_prob >= 0.55:
+        elif pred_ou_prob >= eff_mod_ou:
             mod_ou_n += 1
             mod_ou_hits += int(ou_ok)
             if pred_ou == "Over 2.5":
@@ -2533,7 +2496,7 @@ def run_auto_backtest(
         if gd_rate >= min_strong_prob and abs(body_payout) >= 0.1:
             strong_gd_n += 1
             strong_gd_hits += int(body_payout >= 0.1)
-        elif gd_rate >= 0.55 and abs(body_payout) >= 0.1:
+        elif gd_rate >= eff_mod_1x2 and abs(body_payout) >= 0.1:
             mod_gd_n += 1
             mod_gd_hits += int(body_payout >= 0.1)
 
@@ -2543,7 +2506,7 @@ def run_auto_backtest(
             if xg_rate >= min_strong_prob:
                 strong_xg_n += 1
                 strong_xg_hits += int(gp >= 0.1)
-            elif xg_rate >= 0.55:
+            elif xg_rate >= eff_mod_ou:
                 mod_xg_n += 1
                 mod_xg_hits += int(gp >= 0.1)
 
@@ -2678,16 +2641,26 @@ def run_auto_backtest(
 # -----------------------------
 
 
-def _confidence_tier(prob: float, min_strong_prob: float) -> str:
+def _confidence_tier(
+    prob: float,
+    min_strong_prob: float,
+    min_moderate_prob: float = 0.55,
+) -> str:
     if prob >= min_strong_prob:
         return "Strong PICK (ခိုင်မာသော ရွေးချယ်မှု)"
-    if prob >= 0.55:
+    if prob >= min_moderate_prob:
         return "Moderate / CAUTION (သတိထား ရွေးချယ်ရန်)"
     return "Skip / NO BET (ဖြစ်နိုင်ခြေနည်း — ကျော်သင့်သည်)"
 
 
-def _pick_score(prob: float, vb: Optional[Dict[str, Any]], odds_fetched: bool, min_strong_prob: float) -> float:
-    if prob < 0.55:
+def _pick_score(
+    prob: float,
+    vb: Optional[Dict[str, Any]],
+    odds_fetched: bool,
+    min_strong_prob: float,
+    min_moderate_prob: float = 0.55,
+) -> float:
+    if prob < min_moderate_prob:
         return prob * 40.0 - 25.0
     score = prob * 100.0
     if prob >= min_strong_prob:
@@ -2720,6 +2693,8 @@ def build_detailed_burmese_analysis(
     team_news_summary: Dict[str, Any],
     odds_fetched: bool,
     live_fetched: bool,
+    min_moderate_1x2_prob: float = DEFAULT_MIN_MODERATE_1X2_PROB,
+    min_moderate_ou_prob: float = DEFAULT_MIN_MODERATE_OU_PROB,
     min_strong_prob: float = 0.62,
 ) -> str:
     p = model["probabilities"]
@@ -2733,8 +2708,8 @@ def build_detailed_burmese_analysis(
 
     vb_by_key = {row["key"]: row for row in value_bets}
 
-    home_score = _pick_score(p["home_win"], vb_by_key.get("home"), odds_fetched, min_strong_prob)
-    away_score = _pick_score(p["away_win"], vb_by_key.get("away"), odds_fetched, min_strong_prob)
+    home_score = _pick_score(p["home_win"], vb_by_key.get("home"), odds_fetched, min_strong_prob, min_moderate_1x2_prob)
+    away_score = _pick_score(p["away_win"], vb_by_key.get("away"), odds_fetched, min_strong_prob, min_moderate_1x2_prob)
     if home_score >= away_score:
         best_team_label = f"အိမ်ကွင်းအသင်း ({home_name})"
         best_team_prob = p["home_win"]
@@ -2744,8 +2719,8 @@ def build_detailed_burmese_analysis(
         best_team_prob = p["away_win"]
         best_team_vb = vb_by_key.get("away")
 
-    over_score = _pick_score(p["over25"], vb_by_key.get("over25"), odds_fetched, min_strong_prob)
-    under_score = _pick_score(p["under25"], vb_by_key.get("under25"), odds_fetched, min_strong_prob)
+    over_score = _pick_score(p["over25"], vb_by_key.get("over25"), odds_fetched, min_strong_prob, min_moderate_ou_prob)
+    under_score = _pick_score(p["under25"], vb_by_key.get("under25"), odds_fetched, min_strong_prob, min_moderate_ou_prob)
     if over_score >= under_score:
         best_ou_label = "ဂိုးပေါင်းအပေါ် (Over 2.5 goals)"
         best_ou_prob = p["over25"]
@@ -2756,10 +2731,10 @@ def build_detailed_burmese_analysis(
         best_ou_vb = vb_by_key.get("under25")
 
     overall_options = [
-        (best_team_label, best_team_prob, best_team_vb, home_score if home_score >= away_score else away_score),
-        (best_ou_label, best_ou_prob, best_ou_vb, max(over_score, under_score)),
+        (best_team_label, best_team_prob, best_team_vb, home_score if home_score >= away_score else away_score, min_moderate_1x2_prob),
+        (best_ou_label, best_ou_prob, best_ou_vb, max(over_score, under_score), min_moderate_ou_prob),
     ]
-    best_overall_label, best_overall_prob, best_overall_vb, _ = max(overall_options, key=lambda x: x[3])
+    best_overall_label, best_overall_prob, best_overall_vb, _, best_overall_min_mod = max(overall_options, key=lambda x: x[3])
 
     body_fit = myanmar_bundle["body_fit"]
     body_filter = myanmar_bundle["body_filter"]
@@ -2768,15 +2743,15 @@ def build_detailed_burmese_analysis(
 
     lines: List[str] = ["### အသေးစိတ် သုံးသပ်ချက်", ""]
 
-    if best_overall_prob < 0.55:
+    if best_overall_prob < best_overall_min_mod:
         lines.append("၁။ **အရွေးချယ်သင့်ဆုံး — Skip / NO BET (ရှင်းလင်းသော အသာစီးမရှိသေးပါ):**")
         lines.append(
-            f"* ဤပွဲတွင် မည်သည့်ရွေးချယ်မှုမှ ဖြစ်နိုင်ခြေ **55% အထက်** မရောက်ရှိသေးဘဲ "
+            f"* ဤပွဲတွင် သတ်မှတ်ထားသော No-Bet Limit (**1×2 {min_moderate_1x2_prob*100:.0f}%** / **O/U {min_moderate_ou_prob*100:.0f}%**) အထက် ရောက်ရှိသော ရွေးချယ်မှု မရှိသေးဘဲ "
             f"ခန့်မှန်းဂိုးစုစုပေါင်းမှာ **{total_xg:.2f} ဂိုး** (အိမ်ကွင်း **{lam_h:.2f}** / အဝေးကွင်း **{lam_a:.2f}**) ဖြစ်ပါသည်။"
         )
         lines.append("* အမှားနှုန်း လျှော့ချရန် အတင်းမရွေးဘဲ **Skip** လုပ်သင့်သော ပွဲအဖြစ် သတ်မှတ်ပါသည်။")
     else:
-        tier_txt = _confidence_tier(best_overall_prob, min_strong_prob)
+        tier_txt = _confidence_tier(best_overall_prob, min_strong_prob, best_overall_min_mod)
         lines.append(f"၁။ **အရွေးချယ်သင့်ဆုံး - {best_overall_label} [{tier_txt}]:**")
         d1 = (
             f"ရွေးချယ်မှု၏ Calibrated Model ဖြစ်နိုင်ခြေမှာ **{best_overall_prob * 100:.1f}%** ရှိပြီး "
@@ -2803,7 +2778,7 @@ def build_detailed_burmese_analysis(
 
     home_2p_margin = p["home_win_by_2plus"] * 100.0
     away_2p_margin = p["away_win_by_2plus"] * 100.0
-    gd_tier = _rate_tier_label(gd_rate, min_strong_prob)
+    gd_tier = _rate_tier_label(gd_rate, min_strong_prob, min_moderate_1x2_prob)
     body_verdict = _fit_verdict_text(body_fit["profit_prob"], body_fit["expected_payout"])
 
     lines.append(f"၂။ **1×2 ခန့်မှန်းချက် - အိမ်ကွင်း ({home_name}) vs အဝေးကွင်း ({away_name}):**")
@@ -2825,13 +2800,13 @@ def build_detailed_burmese_analysis(
             vb_parts.append(f"အဝေးကွင်း Odds {a_vb['Best odds']:.2f} / EV {(a_vb['Expected value'] or 0)*100:+.1f}%")
         lines.append(f"* **Value Bet Finder (1X2):** {' | '.join(vb_parts)} ဖြစ်ပါသည်။")
 
-    team_tier = _confidence_tier(best_team_prob, min_strong_prob)
+    team_tier = _confidence_tier(best_team_prob, min_strong_prob, min_moderate_1x2_prob)
     team_extra = ""
     if odds_fetched and best_team_vb:
         team_extra = f" (Odds {best_team_vb['Best odds']:.2f}, EV {(best_team_vb['Expected value'] or 0)*100:+.1f}%)"
     lines.append(
         f"* **1×2 အောက်ခြေမှတ်ချက် — ရွေးချယ်လို့ အကောင်းဆုံးမှာ {best_team_label} "
-        f"(Model {best_team_prob*100:.1f}%{team_extra}) — {team_tier} ဖြစ်ပါသည်။**"
+        f"(Model {best_team_prob*100:.1f}%{team_extra} | No-Bet Limit {min_moderate_1x2_prob*100:.0f}%) — {team_tier} ဖြစ်ပါသည်။**"
     )
     lines.append(
         f"* **Goal Difference Prediction Rate (Goal Difference မှန်ကန်နိုင်ခြေ):** **{gd_rate*100:.1f}%** — **{gd_tier}** | "
@@ -2841,7 +2816,7 @@ def build_detailed_burmese_analysis(
 
     lines.append("")
 
-    xg_tier = _rate_tier_label(xg_rate, min_strong_prob)
+    xg_tier = _rate_tier_label(xg_rate, min_strong_prob, min_moderate_ou_prob)
     goal_verdict = _fit_verdict_text(goal_fit["profit_prob"], goal_fit["expected_payout"])
     ou_side_mm = "ဂိုးပေါင်းအပေါ် (Over)" if myanmar_bundle["ou_side"] == "over" else "ဂိုးပေါင်းအောက် (Under)"
 
@@ -2860,13 +2835,13 @@ def build_detailed_burmese_analysis(
         f"မျှော်မှန်းဂိုးစုစုပေါင်းမှာ **{total_xg:.2f} ဂိုး** ဖြစ်ပါသည်။"
     )
 
-    ou_tier = _confidence_tier(best_ou_prob, min_strong_prob)
+    ou_tier = _confidence_tier(best_ou_prob, min_strong_prob, min_moderate_ou_prob)
     ou_extra = ""
     if odds_fetched and best_ou_vb:
         ou_extra = f" (Odds {best_ou_vb['Best odds']:.2f}, EV {(best_ou_vb['Expected value'] or 0)*100:+.1f}%)"
     lines.append(
         f"* **O/U အောက်ခြေမှတ်ချက် — ရွေးချယ်လို့ အကောင်းဆုံးမှာ {best_ou_label} "
-        f"(Model {best_ou_prob*100:.1f}%{ou_extra}) — {ou_tier} ဖြစ်ပါသည်။**"
+        f"(Model {best_ou_prob*100:.1f}%{ou_extra} | No-Bet Limit {min_moderate_ou_prob*100:.0f}%) — {ou_tier} ဖြစ်ပါသည်။**"
     )
     lines.append(
         f"* **Expected Goals Prediction Rate (Expected Goals မှန်ကန်နိုင်ခြေ):** **{xg_rate*100:.1f}%** — **{xg_tier}** | "
@@ -2921,6 +2896,8 @@ def _sync_comp_session_state(comp_code: str, profile: Dict[str, float]) -> None:
     st.session_state[f"elo_exp_{comp_code}"] = float(profile["elo_exp"])
     st.session_state[f"shr_{comp_code}"] = float(profile["calibration_shrink"])
     st.session_state[f"bld_{comp_code}"] = float(profile["market_blend"])
+    st.session_state[f"mod1x2_{comp_code}"] = float(profile["min_moderate_1x2_prob"])
+    st.session_state[f"modou_{comp_code}"] = float(profile["min_moderate_ou_prob"])
     st.session_state[f"msp_{comp_code}"] = float(profile["min_strong_prob"])
     st.session_state[f"htac_{comp_code}"] = float(profile["home_tac"])
     st.session_state[f"atac_{comp_code}"] = float(profile["away_tac"])
@@ -2933,6 +2910,8 @@ def _sync_comp_session_state(comp_code: str, profile: Dict[str, float]) -> None:
     st.session_state[f"slider_elo_exp_{comp_code}"] = float(profile["elo_exp"])
     st.session_state[f"slider_shr_{comp_code}"] = float(profile["calibration_shrink"])
     st.session_state[f"slider_bld_{comp_code}"] = float(profile["market_blend"])
+    st.session_state[f"slider_mod1x2_{comp_code}"] = float(profile["min_moderate_1x2_prob"])
+    st.session_state[f"slider_modou_{comp_code}"] = float(profile["min_moderate_ou_prob"])
     st.session_state[f"slider_msp_{comp_code}"] = float(profile["min_strong_prob"])
     st.session_state[f"slider_htac_{comp_code}"] = float(profile["home_tac"])
     st.session_state[f"slider_atac_{comp_code}"] = float(profile["away_tac"])
@@ -2959,12 +2938,10 @@ def main() -> None:
         comp_code = LEAGUES[league_name]["football_data"]
         profile = get_league_profile(comp_code)
         saved_comp_cfg = load_saved_league_settings().get(comp_code) or {}
-        if comp_code in LEAGUE_PROFILES:
+        if comp_code == "PL":
             st.success(
-                f"**{league_name} ({comp_code}) Tuning Active:** Atk Pow `{profile['attack_power']:.2f}`, "
-                f"Elo Exp `{profile['elo_exp']:.2f}`, Shrink `{profile['calibration_shrink']:.2f}`, "
-                f"Min Strong `{profile['min_strong_prob']:.2f}`, Warmup `{int(profile['warmup_matches'])}`, "
-                f"Cal Holdout `{int(profile['calibration_holdout'])}`"
+                "🏴U+E007F **PL Dedicated Tuning Active:** Home Elo Adv `34`, Elo Exp `0.12`, "
+                "Attack Pow `0.55`, Shrink `0.30`, Blend `0.00`, Warmup `20`, Cal Holdout `20`"
             )
         if saved_comp_cfg:
             st.info(f"💾 `{comp_code}` အတွက် သိမ်းထားသော Manual Limit များကို အသုံးပြုထားပါသည်။")
@@ -3036,6 +3013,24 @@ def main() -> None:
             step=0.05,
             key=f"slider_bld_{comp_code}",
         )
+        min_moderate_1x2_prob = st.slider(
+            "1×2 No-Bet / Moderate threshold",
+            0.45,
+            0.62,
+            value=float(st.session_state.get(f"mod1x2_{comp_code}", profile["min_moderate_1x2_prob"])),
+            step=0.01,
+            key=f"slider_mod1x2_{comp_code}",
+            help="1×2 ဖြစ်နိုင်ခြေ ဤရာခိုင်နှုန်းအောက် ကျပါက Skip / No Bet အဖြစ် သတ်မှတ်ပါမည်။",
+        )
+        min_moderate_ou_prob = st.slider(
+            "O/U No-Bet / Moderate threshold",
+            0.45,
+            0.62,
+            value=float(st.session_state.get(f"modou_{comp_code}", profile["min_moderate_ou_prob"])),
+            step=0.01,
+            key=f"slider_modou_{comp_code}",
+            help="O/U ဖြစ်နိုင်ခြေ ဤရာခိုင်နှုန်းအောက် ကျပါက Skip / No Bet အဖြစ် သတ်မှတ်ပါမည်။",
+        )
         min_strong_prob = st.slider(
             "Strong pick min probability",
             0.55,
@@ -3105,6 +3100,8 @@ def main() -> None:
                     "elo_exp": float(elo_exp),
                     "calibration_shrink": float(calibration_shrink),
                     "market_blend": float(odds_blend),
+                    "min_moderate_1x2_prob": float(min_moderate_1x2_prob),
+                    "min_moderate_ou_prob": float(min_moderate_ou_prob),
                     "min_strong_prob": float(min_strong_prob),
                     "home_tac": float(home_tac),
                     "away_tac": float(away_tac),
@@ -3313,6 +3310,8 @@ def main() -> None:
         attack_power=attack_power,
         warmup_matches=warmup_matches,
         calibration_holdout=calibration_holdout,
+        min_moderate_1x2_prob=min_moderate_1x2_prob,
+        min_moderate_ou_prob=min_moderate_ou_prob,
         min_strong_prob=min_strong_prob,
         calibration_shrink=calibration_shrink,
         home_elo_advantage=home_elo_adv,
@@ -3388,9 +3387,9 @@ def main() -> None:
         mm_rows,
     )
 
-    if body_filter["status"] == "Skip" and max(p["home_win"], p["away_win"]) >= 0.55:
+    if body_filter["status"] == "Skip" and max(p["home_win"], p["away_win"]) >= min_moderate_1x2_prob:
         st.warning(f"⚠️ **Body Line Alert:** {body_filter['reason']}")
-    if goal_filter["status"] == "Skip" and p["over25"] >= 0.55:
+    if goal_filter["status"] == "Skip" and max(p["over25"], p["under25"]) >= min_moderate_ou_prob:
         st.warning(f"⚠️ **Goal Line Alert:** {goal_filter['reason']}")
 
     analysis_md = build_detailed_burmese_analysis(
@@ -3403,6 +3402,8 @@ def main() -> None:
         team_news_summary=team_news_summary,
         odds_fetched=odds_fetched,
         live_fetched=live_fetched,
+        min_moderate_1x2_prob=min_moderate_1x2_prob,
+        min_moderate_ou_prob=min_moderate_ou_prob,
         min_strong_prob=min_strong_prob,
     )
     render_colored_markdown(analysis_md)
@@ -3450,7 +3451,8 @@ def main() -> None:
         st.caption(
             f"{season_year}-{season_year+1} ရာသီ Matchday 1 မှစ၍ ကန်ပြီးသား စုစုပေါင်း **{backtest['total_season_matches']}** ပွဲအနက် "
             f"အစပိုင်း **{warmup_matches}** ပွဲကို Warmup၊ နောက်ထပ် **{used_cal}** ပွဲကို Calibration Holdout အဖြစ် သီးခြားထားပြီး "
-            f"ကျန် Evaluation ပွဲများ **{backtest['evaluated']}** ကို Floor Whole-Number Myanmar Line (±30/±60) + Ref ဖြင့် စစ်ဆေးတွက်ချက်ထားပါသည်။"
+            f"ကျန် Evaluation ပွဲများ **{backtest['evaluated']}** ကို Floor Whole-Number Myanmar Line (±30/±60) + Ref "
+            f"(1×2 No-Bet < `{min_moderate_1x2_prob*100:.0f}%`, O/U No-Bet < `{min_moderate_ou_prob*100:.0f}%`, Strong ≥ `{min_strong_prob*100:.0f}%`) ဖြင့် စစ်ဆေးတွက်ချက်ထားပါသည်။"
         )
         ana = backtest["analytics"]
         a1, a2, a3 = st.columns(3)
