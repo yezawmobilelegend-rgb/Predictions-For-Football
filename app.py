@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-"""Professional Football Prediction Dashboard V9.5
-(PL Advanced Calibration + Walk-Forward + Floor Whole-Number Myanmar Odds ±30/±60 + Real Line Fit Filters + MMT S1+SO + Individual Historical Linefit Accuracy Rows + Separate 1x2 & O/U No-Bet Thresholds)
+"""Professional Football Prediction Dashboard V9.6
+(Auto-Tune Engine + Auto Data Split + Dynamic League Home Advantage + Opponent-Adjusted xG + Point-in-Time Standings Motivation + Auto Dixon-Coles Rho + Floor Whole-Number Myanmar Odds ±30/±60 + Real Line Fit Filters + Separate 1x2 & O/U No-Bet Thresholds)
 
 Providers:
 - football-data.org v4: fixtures, finished results (Matchday 1+), standings
@@ -28,7 +28,7 @@ BASE_DIR = Path(__file__).resolve().parent
 LOGO_PATH = BASE_DIR / "logo.jpg"
 
 st.set_page_config(
-    page_title="Football Prediction Dashboard V9.5",
+    page_title="Football Prediction Dashboard V9.6",
     page_icon=str(LOGO_PATH) if LOGO_PATH.exists() else "⚽",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -40,7 +40,7 @@ FOOTBALL_DATA_BASE = "https://api.football-data.org/v4"
 ODDS_API_BASE = "https://api.the-odds-api.com/v4"
 LIVE_FOOTBALL_API_BASE = "https://live-football-api.com/api/v1"
 REQUEST_TIMEOUT = 18
-MODEL_VERSION = "elo-dixon-coles-v9.5-separate-nobet-thresholds"
+MODEL_VERSION = "elo-dixon-coles-v9.6-autotune-opp-xg-motivation-rho"
 DIXON_COLES_RHO = -0.05
 DEFAULT_HOME_ELO_ADVANTAGE = 50.0
 DEFAULT_ELO_EXP = 0.22
@@ -135,7 +135,6 @@ TEAM_ALIASES: Dict[str, str] = {
     "southampton": "southampton",
     "coventrycity": "coventry",
     "coventry": "coventry",
-    # EFL Championship & common English lower-division aliases
     "leedsunited": "leeds",
     "leeds": "leeds",
     "burnley": "burnley",
@@ -764,10 +763,7 @@ def derive_model_myanmar_lines(
     expected_gd: float,
     expected_total_goals: float,
 ) -> Dict[str, Any]:
-    """Derive Floor Whole-Number Model Implied Myanmar Body Line (±30) & Goal Line (±60):
-    - Favorite team is always chosen from the higher win-probability side (home_win_prob vs away_win_prob).
-    - Whole line always takes the lower integer (floor) and shifts remaining fraction into juice.
-    """
+    """Derive Floor Whole-Number Model Implied Myanmar Body Line (±30) & Goal Line (±60)."""
     fav_side = "home" if home_win_prob >= away_win_prob else "away"
     fav_team = home_name if fav_side == "home" else away_name
     fav_short = short_team_label(fav_team)
@@ -939,7 +935,7 @@ def evaluate_real_body_line_filter(
     win_by_2plus_prob: float,
     min_strong_prob: float = 0.62,
 ) -> Dict[str, Any]:
-    """Filter Body/Handicap picks against actual whole-number line (e.g. line=1 needs 2+ goal margin for full win)."""
+    """Filter Body/Handicap picks against actual whole-number line."""
     profit_prob = float(body_fit.get("profit_prob", 0.0))
     full_cover = float(body_fit.get("full_cover_prob", 0.0))
     exp_payout = float(body_fit.get("expected_payout", -100.0))
@@ -992,7 +988,7 @@ def evaluate_real_goal_line_filter(
     ou_side: str = "over",
     min_strong_prob: float = 0.62,
 ) -> Dict[str, Any]:
-    """Filter Totals picks against the actual whole-number goal line (e.g. line=4 needs 5+ goals for full Over win)."""
+    """Filter Totals picks against the actual whole-number goal line."""
     profit_prob = float(goal_fit.get("profit_prob", 0.0))
     full_cover = float(goal_fit.get("full_cover_prob", 0.0))
     exp_payout = float(goal_fit.get("expected_payout", -100.0))
@@ -1740,7 +1736,7 @@ def summarize_team_news(team_news: Dict[str, Any], home_name: str, away_name: st
 
 
 # -----------------------------
-# Model: Dampened Elo + Venue xG + Dixon-Coles + Calibration
+# Model V9.6: Dynamic Elo + Opponent-Adjusted Venue xG + Point-in-Time Standings Motivation + Dixon-Coles
 # -----------------------------
 
 
@@ -1756,6 +1752,36 @@ def _dixon_coles_tau(x: int, y: int, lam_x: float, lam_y: float, rho: float) -> 
     return 1.0
 
 
+def _compute_motivation_table(table_stats: Dict[str, Dict[str, float]], total_teams: int, season_progress: float) -> Dict[str, float]:
+    """Compute point-in-time motivation adjustment (-0.5 to +1.0) from historical standings before a match."""
+    if total_teams < 6 or not table_stats:
+        return {}
+    ranked = sorted(
+        table_stats.keys(),
+        key=lambda k: (
+            table_stats[k].get("points", 0.0),
+            table_stats[k].get("gd", 0.0),
+            table_stats[k].get("gf", 0.0),
+        ),
+        reverse=True,
+    )
+    stage_mult = 0.35 + 0.65 * clamp(season_progress, 0.0, 1.0)
+    mot_map: Dict[str, float] = {}
+    for idx, team_k in enumerate(ranked):
+        pos = idx + 1
+        boost = 0.0
+        if pos <= 2:
+            boost += 0.65
+        elif pos <= 5:
+            boost += 0.45
+        elif pos >= max(1, total_teams - 3):
+            boost += 0.55
+        elif pos >= max(1, total_teams - 5):
+            boost += 0.25
+        mot_map[team_k] = clamp(boost * stage_mult, 0.0, 1.0)
+    return mot_map
+
+
 def build_ratings_and_xg_stats(
     finished_matches: List[Dict[str, Any]],
     attack_power: float = DEFAULT_ATTACK_POWER,
@@ -1764,6 +1790,7 @@ def build_ratings_and_xg_stats(
     elo: Dict[str, float] = {}
     last_played: Dict[str, datetime] = {}
 
+    # Opponent-adjusted venue goal rates: list of (adjusted_goal_value)
     home_gf: Dict[str, List[float]] = {}
     home_ga: Dict[str, List[float]] = {}
     away_gf: Dict[str, List[float]] = {}
@@ -1771,8 +1798,13 @@ def build_ratings_and_xg_stats(
     all_home_goals: List[float] = []
     all_away_goals: List[float] = []
 
+    # Point-in-time standings tracker (strictly prior to each match)
+    standings_stats: Dict[str, Dict[str, float]] = {}
+
     sorted_matches = sorted(finished_matches, key=lambda m: (m.get("matchday") or 0, m.get("utcDate", "")))
-    for m in sorted_matches:
+    total_m = max(1, len(sorted_matches))
+
+    for idx, m in enumerate(sorted_matches):
         h_raw = m.get("homeTeam", {}).get("name")
         a_raw = m.get("awayTeam", {}).get("name")
         h_key, a_key = normalize_team(h_raw), normalize_team(a_raw)
@@ -1784,18 +1816,40 @@ def build_ratings_and_xg_stats(
         hg_f, ag_f = float(hg), float(ag)
         elo.setdefault(h_key, 1500.0)
         elo.setdefault(a_key, 1500.0)
+        standings_stats.setdefault(h_key, {"points": 0.0, "gd": 0.0, "gf": 0.0, "played": 0.0})
+        standings_stats.setdefault(a_key, {"points": 0.0, "gd": 0.0, "gf": 0.0, "played": 0.0})
 
         h_elo = elo[h_key]
         a_elo = elo[a_key]
+
+        # Opponent-adjusted xG/goal factor using pre-match Elo of opponent
+        opp_a_mult = clamp((a_elo / 1500.0) ** 0.35, 0.82, 1.22)
+        opp_h_mult = clamp((h_elo / 1500.0) ** 0.35, 0.82, 1.22)
+        home_gf.setdefault(h_key, []).append(hg_f * opp_a_mult)
+        home_ga.setdefault(h_key, []).append(ag_f / opp_a_mult)
+        away_gf.setdefault(a_key, []).append(ag_f * opp_h_mult)
+        away_ga.setdefault(a_key, []).append(hg_f / opp_h_mult)
+
         exp_h = 1.0 / (1.0 + 10.0 ** ((a_elo - (h_elo + home_elo_advantage)) / 400.0))
         exp_a = 1.0 - exp_h
 
         if hg_f > ag_f:
             act_h, act_a = 1.0, 0.0
+            standings_stats[h_key]["points"] += 3.0
         elif hg_f < ag_f:
             act_h, act_a = 0.0, 1.0
+            standings_stats[a_key]["points"] += 3.0
         else:
             act_h, act_a = 0.5, 0.5
+            standings_stats[h_key]["points"] += 1.0
+            standings_stats[a_key]["points"] += 1.0
+
+        standings_stats[h_key]["gd"] += hg_f - ag_f
+        standings_stats[a_key]["gd"] += ag_f - hg_f
+        standings_stats[h_key]["gf"] += hg_f
+        standings_stats[a_key]["gf"] += ag_f
+        standings_stats[h_key]["played"] += 1.0
+        standings_stats[a_key]["played"] += 1.0
 
         goal_diff_mult = math.log(abs(hg_f - ag_f) + 1.0) + 1.0
         k_factor = 18.0 * goal_diff_mult
@@ -1807,15 +1861,13 @@ def build_ratings_and_xg_stats(
             last_played[h_key] = dt
             last_played[a_key] = dt
 
-        home_gf.setdefault(h_key, []).append(hg_f)
-        home_ga.setdefault(h_key, []).append(ag_f)
-        away_gf.setdefault(a_key, []).append(ag_f)
-        away_ga.setdefault(a_key, []).append(hg_f)
         all_home_goals.append(hg_f)
         all_away_goals.append(ag_f)
 
     league_home_avg = float(np.mean(all_home_goals)) if all_home_goals else 1.48
     league_away_avg = float(np.mean(all_away_goals)) if all_away_goals else 1.18
+    season_progress = clamp(total_m / 260.0, 0.0, 1.0)
+    motivation_map = _compute_motivation_table(standings_stats, len(standings_stats), season_progress)
 
     return {
         "elo": elo,
@@ -1828,6 +1880,8 @@ def build_ratings_and_xg_stats(
         "league_away_avg": max(0.70, league_away_avg),
         "attack_power": attack_power,
         "home_elo_advantage": home_elo_advantage,
+        "motivation_map": motivation_map,
+        "season_progress": season_progress,
     }
 
 
@@ -1839,29 +1893,6 @@ def _team_venue_rate(values: List[float], fallback: float, window: int = 12) -> 
     weighted_avg = float(np.average(recent, weights=weights))
     prior_weight = 4.0
     return (weighted_avg * len(recent) + fallback * prior_weight) / (len(recent) + prior_weight)
-
-
-def calibrate_probabilities(
-    home_win: float,
-    draw: float,
-    away_win: float,
-    over25: float,
-    under25: float,
-    shrink: float = DEFAULT_CALIBRATION_SHRINK,
-) -> Tuple[float, float, float, float, float]:
-    s = clamp(shrink, 0.0, 0.55)
-    cal_h = (1.0 - s) * home_win + s * 0.37
-    cal_d = (1.0 - s) * draw + s * 0.27
-    cal_a = (1.0 - s) * away_win + s * 0.36
-    tot_1x2 = cal_h + cal_d + cal_a
-    cal_h, cal_d, cal_a = cal_h / tot_1x2, cal_d / tot_1x2, cal_a / tot_1x2
-
-    cal_o = (1.0 - s) * over25 + s * 0.50
-    cal_u = (1.0 - s) * under25 + s * 0.50
-    tot_ou = cal_o + cal_u
-    cal_o, cal_u = cal_o / tot_ou, cal_u / tot_ou
-
-    return cal_h, cal_d, cal_a, cal_o, cal_u
 
 
 def _compute_gd_and_xg_rates(
@@ -1904,7 +1935,7 @@ def _compute_gd_and_xg_rates(
 
 
 # -----------------------------
-# Calibration utilities
+# Calibration & Auto-Tune Engine (Auto Split + Parameters + Rho + No-Bet Thresholds)
 # -----------------------------
 
 
@@ -2006,6 +2037,50 @@ def _expected_calibration_error(conf: List[float], hits: List[float], bins: int 
     return ece
 
 
+def compute_auto_split(total_matches: int) -> Tuple[int, int]:
+    """Automatically determine (warmup_matches, calibration_holdout) from finished season match count."""
+    if total_matches < 35:
+        return 5, max(5, total_matches // 3)
+    if total_matches < 65:
+        warm = 10
+        cal = min(15, max(5, (total_matches - warm) // 3))
+        return warm, cal
+    if total_matches < 150:
+        warm = 15
+        cal = min(25, max(10, (total_matches - warm) // 4))
+        return warm, cal
+    warm = 20
+    cal = min(35, max(15, (total_matches - warm) // 4))
+    return warm, cal
+
+
+def _suggest_threshold_from_holdout(
+    samples: List[Tuple[float, bool, Optional[bool]]],
+    fallback: float,
+    min_strong_prob: float,
+) -> float:
+    """Choose No-Bet / Moderate threshold balancing sample size, hit rate, and linefit accuracy."""
+    if len(samples) < 8:
+        return round(clamp(fallback, 0.46, 0.58), 2)
+    best_th = round(clamp(fallback, 0.46, 0.58), 2)
+    best_score = -1e9
+    for th_int in range(46, 59):
+        th = th_int / 100.0
+        upper = min(min_strong_prob, th + 0.08)
+        bucket = [(p, ok, lf) for (p, ok, lf) in samples if th <= p < upper]
+        if len(bucket) < 3:
+            continue
+        hit_rate = float(np.mean([1.0 if x[1] else 0.0 for x in bucket]))
+        lf_vals = [1.0 if x[2] else 0.0 for x in bucket if x[2] is not None]
+        lf_rate = float(np.mean(lf_vals)) if lf_vals else hit_rate
+        sample_bonus = min(len(bucket), 15) * 0.008
+        score = 0.55 * hit_rate + 0.45 * lf_rate + sample_bonus
+        if score > best_score:
+            best_score = score
+            best_th = th
+    return best_th
+
+
 def predict_match(
     home_name: str,
     away_name: str,
@@ -2020,11 +2095,13 @@ def predict_match(
     injury_penalty_away: float = 0.0,
     calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK,
     elo_exp: float = DEFAULT_ELO_EXP,
+    dixon_coles_rho: float = DIXON_COLES_RHO,
     calibrator: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     h_key, a_key = normalize_team(home_name), normalize_team(away_name)
     elo_map = ratings_data["elo"]
     last_played = ratings_data["last_played"]
+    mot_map = ratings_data.get("motivation_map") or {}
     h_elo = elo_map.get(h_key, 1500.0)
     a_elo = elo_map.get(a_key, 1500.0)
     home_elo_adv = float(ratings_data.get("home_elo_advantage", DEFAULT_HOME_ELO_ADVANTAGE))
@@ -2063,8 +2140,10 @@ def predict_match(
             if rest_days_a < 3.5:
                 rest_mult_a = 0.94
 
-    tac_mult_h = math.exp(home_tactical_adj * 0.07)
-    tac_mult_a = math.exp(away_tactical_adj * 0.07)
+    eff_h_tac = home_tactical_adj + float(mot_map.get(h_key, 0.0))
+    eff_a_tac = away_tactical_adj + float(mot_map.get(a_key, 0.0))
+    tac_mult_h = math.exp(eff_h_tac * 0.07)
+    tac_mult_a = math.exp(eff_a_tac * 0.07)
     inj_mult_h = clamp(1.0 - injury_penalty_home, 0.70, 1.0)
     inj_mult_a = clamp(1.0 - injury_penalty_away, 0.70, 1.0)
 
@@ -2079,13 +2158,14 @@ def predict_match(
         3.30,
     )
 
+    rho_val = clamp(float(dixon_coles_rho), -0.14, 0.04)
     matrix = np.zeros((MAX_GOALS, MAX_GOALS), dtype=float)
     pmf_h = [math.exp(-lam_home) * (lam_home ** i) / math.factorial(i) for i in range(MAX_GOALS)]
     pmf_a = [math.exp(-lam_away) * (lam_away ** j) / math.factorial(j) for j in range(MAX_GOALS)]
 
     for i in range(MAX_GOALS):
         for j in range(MAX_GOALS):
-            tau = _dixon_coles_tau(i, j, lam_home, lam_away, DIXON_COLES_RHO)
+            tau = _dixon_coles_tau(i, j, lam_home, lam_away, rho_val)
             matrix[i, j] = pmf_h[i] * pmf_a[j] * tau
 
     total_mass = float(np.sum(matrix))
@@ -2253,6 +2333,7 @@ def run_auto_backtest(
     calibration_shrink: float = DEFAULT_CALIBRATION_SHRINK,
     home_elo_advantage: float = DEFAULT_HOME_ELO_ADVANTAGE,
     elo_exp: float = DEFAULT_ELO_EXP,
+    auto_tune: bool = True,
 ) -> Dict[str, Any]:
     """Chronological walk-forward: warmup -> calibration holdout -> untouched evaluation."""
     valid = []
@@ -2262,88 +2343,185 @@ def run_auto_backtest(
         ft = (m.get("score") or {}).get("fullTime") or {}
         if h and a and ft.get("home") is not None and ft.get("away") is not None:
             valid.append(m)
+
     empty = {
         "evaluated": 0,
         "total_season_matches": len(valid),
+        "used_warmup": int(warmup_matches),
+        "used_holdout": int(calibration_holdout),
         "analytics": {},
         "rows": [],
-        "calibrator": {"temperature_1x2": 1.0, "temperature_ou": 1.0, "training_matches": 0.0},
+        "calibrator": {"temperature_1x2": 1.0, "temperature_ou": 1.0, "dixon_coles_rho": DIXON_COLES_RHO, "training_matches": 0.0},
         "calibration": {},
         "rolling": [],
         "drift": [],
         "optimization": {},
     }
-    warm = max(5, int(warmup_matches))
-    remaining = len(valid) - warm
-    if remaining < 25:
-        return empty
 
-    max_allowed_cal = max(5, remaining - 10)
-    requested_cal = int(calibration_holdout)
-    cal_n = max(5, min(max_allowed_cal, requested_cal))
+    if auto_tune:
+        warm, cal_n = compute_auto_split(len(valid))
+        remaining = len(valid) - warm
+        if remaining < 15:
+            return empty
+        cal_n = max(5, min(cal_n, max(5, remaining - 8)))
+    else:
+        warm = max(5, int(warmup_matches))
+        remaining = len(valid) - warm
+        if remaining < 25:
+            return empty
+        max_allowed_cal = max(5, remaining - 10)
+        cal_n = max(5, min(max_allowed_cal, int(calibration_holdout)))
+
     cal_set = valid[warm : warm + cal_n]
     test_set = valid[warm + cal_n :]
-    history = valid[:warm]
 
-    attack_candidates = sorted(set(round(clamp(attack_power + d, 0.40, 1.00), 2) for d in (-0.10, 0.0, 0.10)))
-    elo_candidates = sorted(set(round(clamp(elo_exp + d, 0.04, 0.35), 2) for d in (-0.04, 0.0, 0.04)))
-    best_params = {"attack_power": float(attack_power), "elo_exp": float(elo_exp)}
+    if auto_tune:
+        attack_candidates = [0.50, 0.65, 0.80]
+        elo_candidates = [0.12, 0.20, 0.28]
+        home_adv_candidates = [30.0, 42.0, 55.0]
+        shrink_candidates = [0.12, 0.22, 0.32]
+        rho_candidates = [-0.09, -0.05, -0.01]
+    else:
+        attack_candidates = sorted(set(round(clamp(attack_power + d, 0.40, 1.00), 2) for d in (-0.10, 0.0, 0.10)))
+        elo_candidates = sorted(set(round(clamp(elo_exp + d, 0.04, 0.35), 2) for d in (-0.04, 0.0, 0.04)))
+        home_adv_candidates = [float(home_elo_advantage)]
+        shrink_candidates = [float(calibration_shrink)]
+        rho_candidates = [float(DIXON_COLES_RHO)]
+
+    best_params = {
+        "attack_power": float(attack_power),
+        "elo_exp": float(elo_exp),
+        "home_elo_advantage": float(home_elo_advantage),
+        "calibration_shrink": float(calibration_shrink),
+        "dixon_coles_rho": float(DIXON_COLES_RHO),
+    }
     best_loss = float("inf")
-    for candidate_attack in attack_candidates:
-        for candidate_elo in elo_candidates:
-            candidate_history = valid[:warm]
-            losses = []
+
+    # Precompute chronological snapshots per (attack_power, home_elo_advantage) to keep grid search fast
+    snapshot_cache: Dict[Tuple[float, float], List[Dict[str, Any]]] = {}
+    for c_adv in home_adv_candidates:
+        for c_atk in attack_candidates:
+            snaps: List[Dict[str, Any]] = []
+            hist_tmp = list(valid[:warm])
             for cm in cal_set:
-                snap = build_ratings_and_xg_stats(candidate_history, attack_power=candidate_attack, home_elo_advantage=home_elo_advantage)
-                cp = predict_match(
-                    cm["homeTeam"]["name"],
-                    cm["awayTeam"]["name"],
-                    parse_datetime(cm.get("utcDate")),
-                    snap,
-                    calibration_shrink=calibration_shrink,
-                    elo_exp=candidate_elo,
-                )
-                pp = cp["probabilities"]
-                ch = int(cm["score"]["fullTime"]["home"])
-                ca = int(cm["score"]["fullTime"]["away"])
-                yi = 0 if ch > ca else (1 if ch == ca else 2)
-                pv = [pp["home_win"], pp["draw"], pp["away_win"]]
-                losses.append(
-                    -math.log(max(float(pv[yi]), 1e-9))
-                    - (
-                        int(ch + ca >= 3) * math.log(max(float(pp["over25"]), 1e-9))
-                        + (1 - int(ch + ca >= 3)) * math.log(max(float(pp["under25"]), 1e-9))
-                    )
-                )
-                candidate_history.append(cm)
-            score = float(np.mean(losses)) if losses else float("inf")
-            if score < best_loss:
-                best_loss = score
-                best_params = {"attack_power": candidate_attack, "elo_exp": candidate_elo}
+                snaps.append(build_ratings_and_xg_stats(hist_tmp, attack_power=c_atk, home_elo_advantage=c_adv))
+                hist_tmp.append(cm)
+            snapshot_cache[(c_atk, c_adv)] = snaps
+
+    for c_adv in home_adv_candidates:
+        for c_atk in attack_candidates:
+            snaps = snapshot_cache[(c_atk, c_adv)]
+            for c_elo in elo_candidates:
+                for c_shr in shrink_candidates:
+                    for c_rho in rho_candidates:
+                        losses = []
+                        for cm, snap in zip(cal_set, snaps):
+                            cp = predict_match(
+                                cm["homeTeam"]["name"],
+                                cm["awayTeam"]["name"],
+                                parse_datetime(cm.get("utcDate")),
+                                snap,
+                                calibration_shrink=c_shr,
+                                elo_exp=c_elo,
+                                dixon_coles_rho=c_rho,
+                            )
+                            pp = cp["probabilities"]
+                            ch = int(cm["score"]["fullTime"]["home"])
+                            ca = int(cm["score"]["fullTime"]["away"])
+                            yi = 0 if ch > ca else (1 if ch == ca else 2)
+                            pv = [pp["home_win"], pp["draw"], pp["away_win"]]
+                            losses.append(
+                                -math.log(max(float(pv[yi]), 1e-9))
+                                - (
+                                    int(ch + ca >= 3) * math.log(max(float(pp["over25"]), 1e-9))
+                                    + (1 - int(ch + ca >= 3)) * math.log(max(float(pp["under25"]), 1e-9))
+                                )
+                            )
+                        score = float(np.mean(losses)) if losses else float("inf")
+                        if score < best_loss:
+                            best_loss = score
+                            best_params = {
+                                "attack_power": float(c_atk),
+                                "elo_exp": float(c_elo),
+                                "home_elo_advantage": float(c_adv),
+                                "calibration_shrink": float(c_shr),
+                                "dixon_coles_rho": float(c_rho),
+                            }
+
     attack_power = float(best_params["attack_power"])
     elo_exp = float(best_params["elo_exp"])
+    home_elo_advantage = float(best_params["home_elo_advantage"])
+    calibration_shrink = float(best_params["calibration_shrink"])
+    dixon_coles_rho = float(best_params["dixon_coles_rho"])
 
     history = valid[:warm]
     cal_rows = []
+    mod_1x2_samples: List[Tuple[float, bool, Optional[bool]]] = []
+    mod_ou_samples: List[Tuple[float, bool, Optional[bool]]] = []
+
     for m in cal_set:
         snapshot = build_ratings_and_xg_stats(history, attack_power=attack_power, home_elo_advantage=home_elo_advantage)
         h = m["homeTeam"]["name"]
         a = m["awayTeam"]["name"]
         dt = parse_datetime(m.get("utcDate"))
-        pred = predict_match(h, a, dt, snapshot, calibration_shrink=0.0, elo_exp=elo_exp, calibrator=None)
+        pred = predict_match(
+            h,
+            a,
+            dt,
+            snapshot,
+            calibration_shrink=0.0,
+            elo_exp=elo_exp,
+            dixon_coles_rho=dixon_coles_rho,
+            calibrator=None,
+        )
         p = pred["probabilities"]
+        est = pred["implied_myanmar"]
         hg = int(m["score"]["fullTime"]["home"])
         ag = int(m["score"]["fullTime"]["away"])
+        total = hg + ag
         yi = 0 if hg > ag else (1 if hg == ag else 2)
-        cal_rows.append({"p1": [p["home_win"], p["draw"], p["away_win"]], "y1": yi, "po": p["over25"], "yo": int(hg + ag >= 3)})
+        cal_rows.append({"p1": [p["home_win"], p["draw"], p["away_win"]], "y1": yi, "po": p["over25"], "yo": int(total >= 3)})
+
+        pvec_c = np.asarray([p["home_win"], p["draw"], p["away_win"]], dtype=float)
+        idx_c = int(np.argmax(pvec_c))
+        res_c = ["Home", "Draw", "Away"][idx_c]
+        act_c = "Home" if hg > ag else ("Away" if ag > hg else "Draw")
+        lf_12_c: Optional[bool] = None
+        if res_c in {"Home", "Away"}:
+            pay_12_c = _evaluate_picked_side_body_payout(
+                "home" if res_c == "Home" else "away",
+                hg,
+                ag,
+                est["fav_side"],
+                int(est["body_line"]),
+                int(est["body_juice"]),
+            )
+            if pay_12_c is not None:
+                lf_12_c = pay_12_c >= 0.1
+        mod_1x2_samples.append((float(pvec_c[idx_c]), res_c == act_c, lf_12_c))
+
+        ou_c = "Over 2.5" if p["over25"] >= p["under25"] else "Under 2.5"
+        act_ou_c = "Over 2.5" if total >= 3 else "Under 2.5"
+        pay_ou_c = _evaluate_picked_side_totals_payout(ou_c, total, int(est["goal_line"]), int(est["goal_juice"]))
+        lf_ou_c: Optional[bool] = (pay_ou_c >= 0.1) if pay_ou_c is not None else None
+        mod_ou_samples.append((float(max(p["over25"], p["under25"])), ou_c == act_ou_c, lf_ou_c))
+
         history.append(m)
+
     calibrator = _fit_calibrator(cal_rows, calibration_shrink)
+    calibrator["dixon_coles_rho"] = dixon_coles_rho
+
+    if auto_tune:
+        eff_mod_1x2 = _suggest_threshold_from_holdout(mod_1x2_samples, min_moderate_1x2_prob, min_strong_prob)
+        eff_mod_ou = _suggest_threshold_from_holdout(mod_ou_samples, min_moderate_ou_prob, min_strong_prob)
+    else:
+        eff_mod_1x2 = min(float(min_moderate_1x2_prob), float(min_strong_prob))
+        eff_mod_ou = min(float(min_moderate_ou_prob), float(min_strong_prob))
 
     res_hits = ou_hits = exact_hits = 0
     strong_1x2_n = strong_1x2_hits = strong_1_n = strong_1_hits = strong_2_n = strong_2_hits = 0
     mod_1x2_n = mod_1x2_hits = mod_1_n = mod_1_hits = mod_2_n = mod_2_hits = 0
 
-    # V9.5: Individual Linefit Accuracy counters for 1X2 (Strong 1, Strong 2, Moderate 1, Moderate 2)
     strong_1_lf_n = strong_1_lf_hits = 0
     strong_2_lf_n = strong_2_lf_hits = 0
     mod_1_lf_n = mod_1_lf_hits = 0
@@ -2353,7 +2531,6 @@ def run_auto_backtest(
     strong_ou_n = strong_ou_hits = strong_o_n = strong_o_hits = strong_u_n = strong_u_hits = 0
     mod_ou_n = mod_ou_hits = mod_o_n = mod_o_hits = mod_u_n = mod_u_hits = 0
 
-    # V9.5: Individual Linefit Accuracy counters for O/U (Strong O, Strong U, Moderate O, Moderate U)
     strong_o_lf_n = strong_o_lf_hits = 0
     strong_u_lf_n = strong_u_lf_hits = 0
     mod_o_lf_n = mod_o_lf_hits = 0
@@ -2370,15 +2547,21 @@ def run_auto_backtest(
     ou_flags = []
     rows = []
 
-    eff_mod_1x2 = min(float(min_moderate_1x2_prob), float(min_strong_prob))
-    eff_mod_ou = min(float(min_moderate_ou_prob), float(min_strong_prob))
-
     for m in test_set:
         snapshot = build_ratings_and_xg_stats(history, attack_power=attack_power, home_elo_advantage=home_elo_advantage)
         h = m["homeTeam"]["name"]
         a = m["awayTeam"]["name"]
         dt = parse_datetime(m.get("utcDate"))
-        pred = predict_match(h, a, dt, snapshot, calibration_shrink=calibration_shrink, elo_exp=elo_exp, calibrator=calibrator)
+        pred = predict_match(
+            h,
+            a,
+            dt,
+            snapshot,
+            calibration_shrink=calibration_shrink,
+            elo_exp=elo_exp,
+            dixon_coles_rho=dixon_coles_rho,
+            calibrator=calibrator,
+        )
         p = pred["probabilities"]
         est = pred["implied_myanmar"]
         hg = int(m["score"]["fullTime"]["home"])
@@ -2621,6 +2804,10 @@ def run_auto_backtest(
     return {
         "evaluated": n,
         "total_season_matches": len(valid),
+        "used_warmup": warm,
+        "used_holdout": len(cal_rows),
+        "tuned_1x2_prob": eff_mod_1x2,
+        "tuned_ou_prob": eff_mod_ou,
         "analytics": analytics,
         "rows": list(reversed(rows)),
         "calibrator": calibrator,
@@ -2628,9 +2815,19 @@ def run_auto_backtest(
         "rolling": rolling,
         "drift": drift,
         "optimization": {
-            "status": f"Chronological holdout ({len(cal_rows)} matches) grid search selected Attack Power {attack_power:.2f} and Elo Exponent {elo_exp:.2f}; validation loss {best_loss:.4f}.",
+            "status": (
+                f"{'Auto-Tune' if auto_tune else 'Holdout Grid Search'} ({len(cal_rows)} cal matches, warm={warm}) -> "
+                f"HomeAdv {home_elo_advantage:.1f}, Atk {attack_power:.2f}, EloExp {elo_exp:.2f}, "
+                f"Shrink {calibration_shrink:.2f}, Rho {dixon_coles_rho:.2f}, "
+                f"Mod1×2 {eff_mod_1x2*100:.0f}%, ModO/U {eff_mod_ou*100:.0f}% (Loss {best_loss:.4f})."
+            ),
             "attack_power": attack_power,
             "elo_exp": elo_exp,
+            "home_elo_advantage": home_elo_advantage,
+            "calibration_shrink": calibration_shrink,
+            "dixon_coles_rho": dixon_coles_rho,
+            "tuned_1x2_prob": eff_mod_1x2,
+            "tuned_ou_prob": eff_mod_ou,
             "validation_loss": best_loss,
         },
     }
@@ -2978,6 +3175,11 @@ def main() -> None:
         )
 
         st.header("⚙️ Model & Calibration")
+        auto_tune_enabled = st.checkbox(
+            "🤖 Auto-Tune from History (Auto Split + Params + Rho + Thresholds)",
+            value=True,
+            help="Historical matches (Warmup + Calibration Holdout) ပေါ်မူတည်ပြီး Split၊ Model Parameters၊ Dixon-Coles Rho နှင့် 1×2/O/U Thresholds များကို Auto ချိန်ညှိပေးပါမည်။",
+        )
         if st.session_state.get("active_comp_code") != comp_code:
             _sync_comp_session_state(comp_code, profile)
 
@@ -3080,7 +3282,7 @@ def main() -> None:
             value=int(st.session_state.get(f"warm_{comp_code}", int(profile["warmup_matches"]))),
             step=5,
             key=f"slider_warm_{comp_code}",
-            help="ရာသီ Matchday 1 မှစ၍ အစပိုင်းပွဲအနည်းငယ်ကို အခြေခံထားပြီး ကျန်ပွဲစဉ်အားလုံးကို Backtest တွက်ချက်ပေးပါမည်။",
+            help="Auto-Tune ဖွင့်ထားပါက ရာသီပွဲအရေအတွက်အလိုက် အလိုအလျောက် ချိန်ညှိပေးပါမည်။",
         )
         calibration_holdout = st.slider(
             "Calibration holdout matches",
@@ -3089,7 +3291,7 @@ def main() -> None:
             value=int(st.session_state.get(f"cal_{comp_code}", int(profile["calibration_holdout"]))),
             step=5,
             key=f"slider_cal_{comp_code}",
-            help="Warmup ပြီးနောက် Parameter grid search နှင့် Temperature scaling အတွက် သီးခြားခွဲထားမည့် Holdout ပွဲအရေအတွက်။",
+            help="Auto-Tune ဖွင့်ထားပါက ရာသီပွဲအရေအတွက်အလိုက် အလိုအလျောက် ချိန်ညှိပေးပါမည်။",
         )
 
         col_save, col_def = st.columns(2)
@@ -3145,6 +3347,35 @@ def main() -> None:
         st.info("Selected window တွင် SCHEDULED / TIMED ပွဲစဉ်များ မတွေ့ရှိပါ။")
         return
 
+    backtest = run_auto_backtest(
+        finished_raw,
+        attack_power=attack_power,
+        warmup_matches=warmup_matches,
+        calibration_holdout=calibration_holdout,
+        min_moderate_1x2_prob=min_moderate_1x2_prob,
+        min_moderate_ou_prob=min_moderate_ou_prob,
+        min_strong_prob=min_strong_prob,
+        calibration_shrink=calibration_shrink,
+        home_elo_advantage=home_elo_adv,
+        elo_exp=elo_exp,
+        auto_tune=auto_tune_enabled,
+    )
+
+    optimized = backtest.get("optimization", {})
+    if optimized.get("attack_power") is not None:
+        attack_power = float(optimized["attack_power"])
+    if optimized.get("elo_exp") is not None:
+        elo_exp = float(optimized["elo_exp"])
+    if optimized.get("home_elo_advantage") is not None:
+        home_elo_adv = float(optimized["home_elo_advantage"])
+    if optimized.get("calibration_shrink") is not None:
+        calibration_shrink = float(optimized["calibration_shrink"])
+    dixon_coles_rho = float(optimized.get("dixon_coles_rho", DIXON_COLES_RHO))
+    active_mod_1x2 = float(optimized.get("tuned_1x2_prob", min_moderate_1x2_prob)) if auto_tune_enabled else min_moderate_1x2_prob
+    active_mod_ou = float(optimized.get("tuned_ou_prob", min_moderate_ou_prob)) if auto_tune_enabled else min_moderate_ou_prob
+    used_warmup = int(backtest.get("used_warmup", warmup_matches))
+    used_holdout = int(backtest.get("used_holdout", calibration_holdout))
+
     ratings_data = build_ratings_and_xg_stats(
         finished_raw,
         attack_power=attack_power,
@@ -3173,6 +3404,8 @@ def main() -> None:
             injury_penalty_away=inj_pen_a,
             calibration_shrink=calibration_shrink,
             elo_exp=elo_exp,
+            dixon_coles_rho=dixon_coles_rho,
+            calibrator=backtest.get("calibrator"),
         )
         p_pre = pre_pred["probabilities"]
         is_s1_m = (p_pre["home_win"] >= p_pre["draw"]) and (p_pre["home_win"] >= p_pre["away_win"]) and (p_pre["home_win"] >= min_strong_prob)
@@ -3305,28 +3538,6 @@ def main() -> None:
     effective_inj_h = clamp(inj_pen_h + (team_news_summary.get("auto_inj_pen_h") or 0.0), 0.0, 0.35)
     effective_inj_a = clamp(inj_pen_a + (team_news_summary.get("auto_inj_pen_a") or 0.0), 0.0, 0.35)
 
-    backtest = run_auto_backtest(
-        finished_raw,
-        attack_power=attack_power,
-        warmup_matches=warmup_matches,
-        calibration_holdout=calibration_holdout,
-        min_moderate_1x2_prob=min_moderate_1x2_prob,
-        min_moderate_ou_prob=min_moderate_ou_prob,
-        min_strong_prob=min_strong_prob,
-        calibration_shrink=calibration_shrink,
-        home_elo_advantage=home_elo_adv,
-        elo_exp=elo_exp,
-    )
-
-    optimized = backtest.get("optimization", {})
-    if optimized.get("attack_power") is not None:
-        attack_power = float(optimized["attack_power"])
-    if optimized.get("elo_exp") is not None:
-        elo_exp = float(optimized["elo_exp"])
-    ratings_data = build_ratings_and_xg_stats(
-        finished_raw, attack_power=attack_power, home_elo_advantage=home_elo_adv
-    )
-
     model = predict_match(
         home_name,
         away_name,
@@ -3340,6 +3551,7 @@ def main() -> None:
         injury_penalty_away=effective_inj_a,
         calibration_shrink=calibration_shrink,
         elo_exp=elo_exp,
+        dixon_coles_rho=dixon_coles_rho,
         calibrator=backtest.get("calibrator"),
     )
     myanmar_bundle = resolve_myanmar_odds_bundle(
@@ -3387,9 +3599,9 @@ def main() -> None:
         mm_rows,
     )
 
-    if body_filter["status"] == "Skip" and max(p["home_win"], p["away_win"]) >= min_moderate_1x2_prob:
+    if body_filter["status"] == "Skip" and max(p["home_win"], p["away_win"]) >= active_mod_1x2:
         st.warning(f"⚠️ **Body Line Alert:** {body_filter['reason']}")
-    if goal_filter["status"] == "Skip" and max(p["over25"], p["under25"]) >= min_moderate_ou_prob:
+    if goal_filter["status"] == "Skip" and max(p["over25"], p["under25"]) >= active_mod_ou:
         st.warning(f"⚠️ **Goal Line Alert:** {goal_filter['reason']}")
 
     analysis_md = build_detailed_burmese_analysis(
@@ -3402,8 +3614,8 @@ def main() -> None:
         team_news_summary=team_news_summary,
         odds_fetched=odds_fetched,
         live_fetched=live_fetched,
-        min_moderate_1x2_prob=min_moderate_1x2_prob,
-        min_moderate_ou_prob=min_moderate_ou_prob,
+        min_moderate_1x2_prob=active_mod_1x2,
+        min_moderate_ou_prob=active_mod_ou,
         min_strong_prob=min_strong_prob,
     )
     render_colored_markdown(analysis_md)
@@ -3447,12 +3659,11 @@ def main() -> None:
     st.divider()
     st.subheader(f"📈 LEAGUE PERFORMANCE ANALYTICS ({season_year}-{season_year+1} Season MD 1+)")
     if backtest.get("evaluated", 0) > 0:
-        used_cal = backtest.get("calibration", {}).get("calibration_matches", calibration_holdout)
         st.caption(
             f"{season_year}-{season_year+1} ရာသီ Matchday 1 မှစ၍ ကန်ပြီးသား စုစုပေါင်း **{backtest['total_season_matches']}** ပွဲအနက် "
-            f"အစပိုင်း **{warmup_matches}** ပွဲကို Warmup၊ နောက်ထပ် **{used_cal}** ပွဲကို Calibration Holdout အဖြစ် သီးခြားထားပြီး "
+            f"အစပိုင်း **{used_warmup}** ပွဲကို Warmup၊ နောက်ထပ် **{used_holdout}** ပွဲကို Calibration Holdout အဖြစ် သီးခြားထားပြီး "
             f"ကျန် Evaluation ပွဲများ **{backtest['evaluated']}** ကို Floor Whole-Number Myanmar Line (±30/±60) + Ref "
-            f"(1×2 No-Bet < `{min_moderate_1x2_prob*100:.0f}%`, O/U No-Bet < `{min_moderate_ou_prob*100:.0f}%`, Strong ≥ `{min_strong_prob*100:.0f}%`) ဖြင့် စစ်ဆေးတွက်ချက်ထားပါသည်။"
+            f"(1×2 No-Bet < `{active_mod_1x2*100:.0f}%`, O/U No-Bet < `{active_mod_ou*100:.0f}%`, Strong ≥ `{min_strong_prob*100:.0f}%`) ဖြင့် စစ်ဆေးတွက်ချက်ထားပါသည်။"
         )
         ana = backtest["analytics"]
         a1, a2, a3 = st.columns(3)
@@ -3487,7 +3698,11 @@ def main() -> None:
         c2.metric("O/U ECE", f"{eo*100:.2f}%" if eo is not None else "—", help="Top-side Expected Calibration Error; lower is better.")
         c3.metric("Calibration sample", str(cal.get("calibration_matches", 0)))
         fitted = backtest.get("calibrator", {})
-        st.caption(f"Temperature scaling — 1×2: {fitted.get('temperature_1x2',1.0):.2f} | O/U: {fitted.get('temperature_ou',1.0):.2f}. Calibration သည် သီးခြား chronological holdout ပေါ်တွင် fit လုပ်ထားပြီး နောက်ဆုံး evaluation matches များကို fit လုပ်ရာတွင် မသုံးပါ။")
+        st.caption(
+            f"Temperature scaling — 1×2: {fitted.get('temperature_1x2',1.0):.2f} | O/U: {fitted.get('temperature_ou',1.0):.2f} | "
+            f"Dixon-Coles ρ: {fitted.get('dixon_coles_rho', dixon_coles_rho):.2f}. "
+            f"Calibration သည် သီးခြား chronological holdout ပေါ်တွင် fit လုပ်ထားပြီး နောက်ဆုံး evaluation matches များကို fit လုပ်ရာတွင် မသုံးပါ။"
+        )
         st.caption("Score matrix ကို calibrated 1×2 နှင့် O/U marginals နှစ်ခုစလုံးနှင့် ကိုက်ညီအောင် iterative proportional fitting ဖြင့် ပြန်ညှိထားသည်။ Historical bookmaker odds မပါသော backtest တွင် market blend ကို မသုံးပါ။")
         if backtest.get("rolling"):
             st.markdown("**Rolling Accuracy**")
