@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 """Professional Football Prediction Dashboard V9.6
-(Auto-Tune Engine + Auto Data Split + Dynamic League Home Advantage + Opponent-Adjusted xG + Point-in-Time Standings Motivation + Auto Dixon-Coles Rho + Floor Whole-Number Myanmar Odds ±30/±60 + Real Line Fit Filters + Separate 1x2 & O/U No-Bet Thresholds)
+(Auto-Tune Engine + Auto Data Split + Dynamic League Home Advantage + Opponent-Adjusted xG + Point-in-Time Standings Motivation + Auto Dixon-Coles Rho + Floor Whole-Number Myanmar Odds ±30/±60 + Real Line Fit Filters + Separate 1x2 & O/U No-Bet Thresholds + Backtest Tier Note + News Briefing)
 
 Providers:
 - football-data.org v4: fixtures, finished results (Matchday 1+), standings
@@ -1790,7 +1790,6 @@ def build_ratings_and_xg_stats(
     elo: Dict[str, float] = {}
     last_played: Dict[str, datetime] = {}
 
-    # Opponent-adjusted venue goal rates: list of (adjusted_goal_value)
     home_gf: Dict[str, List[float]] = {}
     home_ga: Dict[str, List[float]] = {}
     away_gf: Dict[str, List[float]] = {}
@@ -1798,7 +1797,6 @@ def build_ratings_and_xg_stats(
     all_home_goals: List[float] = []
     all_away_goals: List[float] = []
 
-    # Point-in-time standings tracker (strictly prior to each match)
     standings_stats: Dict[str, Dict[str, float]] = {}
 
     sorted_matches = sorted(finished_matches, key=lambda m: (m.get("matchday") or 0, m.get("utcDate", "")))
@@ -1822,7 +1820,6 @@ def build_ratings_and_xg_stats(
         h_elo = elo[h_key]
         a_elo = elo[a_key]
 
-        # Opponent-adjusted xG/goal factor using pre-match Elo of opponent
         opp_a_mult = clamp((a_elo / 1500.0) ** 0.35, 0.82, 1.22)
         opp_h_mult = clamp((h_elo / 1500.0) ** 0.35, 0.82, 1.22)
         home_gf.setdefault(h_key, []).append(hg_f * opp_a_mult)
@@ -2397,7 +2394,6 @@ def run_auto_backtest(
     }
     best_loss = float("inf")
 
-    # Precompute chronological snapshots per (attack_power, home_elo_advantage) to keep grid search fast
     snapshot_cache: Dict[Tuple[float, float], List[Dict[str, Any]]] = {}
     for c_adv in home_adv_candidates:
         for c_atk in attack_candidates:
@@ -2834,6 +2830,131 @@ def run_auto_backtest(
 
 
 # -----------------------------
+# Burmese Backtest Tier Note & News Briefing Helpers
+# -----------------------------
+
+
+def build_backtest_tier_note(
+    tier_key: str,
+    analytics: Dict[str, Dict[str, str]],
+    market: str = "1x2",
+) -> str:
+    """Return a concise Burmese note showing historical Hit Rate & Linefit% for the selected tier."""
+    section = analytics.get(market, {})
+    hit_val = section.get(tier_key, "— (0/0)")
+    lf_key = f"{tier_key} Linefit Accuracy (ကြေးကိုက်%)"
+    lf_val = section.get(lf_key, "— (0/0)")
+
+    def _extract_pct(text: str) -> Optional[float]:
+        m = re.search(r"(\d+(?:\.\d+)?)%", text)
+        return float(m.group(1)) if m else None
+
+    lf_pct = _extract_pct(lf_val)
+    if lf_pct is None:
+        hint = "Backtest ပွဲအရေအတွက် မလုံလောက်သေးပါ။"
+    elif lf_pct >= 55.0:
+        hint = "ကြေးကိုက်မှု ကောင်းမွန်ပြီး ယုံကြည်စိတ်ချရမှု ရှိပါသည်။"
+    elif lf_pct >= 48.0:
+        hint = "ကြေးကိုက်မှု သင့်တင့်ပါသည် (Stake ထိန်းသင့်ပါသည်။)"
+    else:
+        hint = "အရင်ပွဲများတွင် ကြေးမကိုက်တာ များခဲ့၍ သတိထားရွေးချယ်ရန် / Skip စဉ်းစားရန်။"
+
+    return f"📊 **Backtest မှတ်တမ်း ({tier_key}):** Hit Rate **{hit_val}** | ကြေးကိုက်% **{lf_val}** — {hint}"
+
+
+def build_news_text_briefing_with_verdict(
+    home_name: str,
+    away_name: str,
+    model: Dict[str, Any],
+    ratings_data: Dict[str, Any],
+    team_news_summary: Dict[str, Any],
+    myanmar_bundle: Dict[str, Any],
+    home_tac: float,
+    away_tac: float,
+    min_moderate_1x2_prob: float,
+    min_strong_prob: float,
+) -> str:
+    p = model["probabilities"]
+    h_key = normalize_team(home_name)
+    a_key = normalize_team(away_name)
+    mot_map = ratings_data.get("motivation_map") or {}
+
+    h_inj_n = len(team_news_summary.get("home_injuries") or [])
+    a_inj_n = len(team_news_summary.get("away_injuries") or [])
+    h_rest = model.get("rest_days_h")
+    a_rest = model.get("rest_days_a")
+
+    if p["home_win"] >= p["away_win"]:
+        picked_team, picked_prob = home_name, p["home_win"]
+        picked_inj, opp_inj = h_inj_n, a_inj_n
+        picked_rest = h_rest
+    else:
+        picked_team, picked_prob = away_name, p["away_win"]
+        picked_inj, opp_inj = a_inj_n, h_inj_n
+        picked_rest = a_rest
+
+    body_fit = myanmar_bundle.get("body_fit") or {}
+    body_filter = myanmar_bundle.get("body_filter") or {}
+    profit_prob = float(body_fit.get("profit_prob", 0.0))
+    body_status = body_filter.get("status", "Moderate")
+
+    para1 = (
+        f"**ပွဲကြိုသတင်း — {home_name} နဲ့ {away_name}:** "
+        f"မျှော်မှန်းဂိုးနှုန်း ({model['lam_home']:.2f} - {model['lam_away']:.2f}) နဲ့ Elo အခြေအနေအရ "
+        f"{picked_team} ဘက်က ဖြစ်နိုင်ခြေ {picked_prob*100:.1f}% ရှိနေပြီး ဒဏ်ရာ/ပွဲပယ်မှာ "
+        f"{home_name} ({h_inj_n} ဦး) နဲ့ {away_name} ({a_inj_n} ဦး) ဖြစ်ပါတယ်။"
+    )
+
+    rest_bits: List[str] = []
+    if h_rest is not None and h_rest < 3.5:
+        rest_bits.append(f"{home_name} ({h_rest:.1f} ရက်)")
+    if a_rest is not None and a_rest < 3.5:
+        rest_bits.append(f"{away_name} ({a_rest:.1f} ရက်)")
+    h_mot = mot_map.get(h_key, 0.0) + home_tac
+    a_mot = mot_map.get(a_key, 0.0) + away_tac
+    hungry_team = home_name if h_mot >= a_mot else away_name
+
+    para2 = (
+        (f"ပွဲကြပ်အနေနဲ့ {', '.join(rest_bits)} မှာ နားရက်နည်းနေပြီး " if rest_bits else "ပွဲကြပ်နားရက် သိသိသာသာ မကွာဘဲ ")
+        + f"အမှတ်အတွက် ဖိအားပိုင်းမှာ {hungry_team} က ပိုပြင်းထန်နိုင်ပါတယ်။"
+    )
+
+    pros: List[str] = []
+    cons: List[str] = []
+
+    if picked_prob >= min_strong_prob:
+        pros.append(f"1X2 ဖြစ်နိုင်ခြေ {picked_prob*100:.1f}% နဲ့ ခိုင်မာနေခြင်း")
+    elif picked_prob >= min_moderate_1x2_prob:
+        pros.append(f"1X2 ဖြစ်နိုင်ခြေ {picked_prob*100:.1f}% ရှိခြင်း")
+    else:
+        cons.append(f"1X2 ဖြစ်နိုင်ခြေ {picked_prob*100:.1f}% သာရှိပြီး No-Bet Limit အောက်ရောက်နေခြင်း")
+
+    if profit_prob >= 0.52 and body_status != "Skip":
+        pros.append(f"ဘော်ဒီကြေး ({myanmar_bundle['body_token']}) အရ အမြတ်ရနိုင်ခြေ {profit_prob*100:.0f}% ရှိခြင်း")
+    else:
+        cons.append(f"ဘော်ဒီကြေး ({myanmar_bundle['body_token']}) အရ အမြတ်ရနိုင်ခြေ {profit_prob*100:.0f}% သာရှိ၍ ကြေးမကိုက်နိုင်ခြင်း")
+
+    if picked_inj > opp_inj + 1:
+        cons.append(f"ဒဏ်ရာ/ပွဲပယ် {picked_inj} ဦးအထိ ရှိနေခြင်း")
+    if picked_rest is not None and picked_rest < 3.5:
+        cons.append(f"နားရက် {picked_rest:.1f} ရက်သာ ရှိခြင်း")
+    if p["draw"] >= 0.28:
+        cons.append(f"သရေဖြစ်နိုင်ခြေ {p['draw']*100:.0f}% အထိ မြင့်နေခြင်း")
+
+    if picked_prob < min_moderate_1x2_prob or (body_status == "Skip" and profit_prob < 0.45):
+        verdict = f"**မရွေးထိုက်ပါ (Skip):** {picked_team} ကို ရွေးဖို့ {' / '.join(cons) or 'အသာစီးမလုံလောက်ပါ'}။"
+    elif cons:
+        verdict = (
+            f"**သတိထား ရွေးချယ်သင့်ပါတယ် (Moderate):** {picked_team} မှာ {' နှင့် '.join(pros)} ဆိုတဲ့ အားသာချက်ရှိပေမယ့် "
+            f"{' / '.join(cons)} ကြောင့် Stake လျှော့သင့်ပါတယ်။"
+        )
+    else:
+        verdict = f"**ရွေးထိုက်ပါတယ် (Strong):** {picked_team} မှာ {' နှင့် '.join(pros)} ကြောင့် ဦးစားပေးရွေးချယ်နိုင်ပါတယ်။"
+
+    return f"{para1}\n\n{para2}\n\n**သုံးသပ်ချက် —** {verdict}"
+
+
+# -----------------------------
 # Burmese Detailed Analysis Engine
 # -----------------------------
 
@@ -3137,7 +3258,7 @@ def main() -> None:
         saved_comp_cfg = load_saved_league_settings().get(comp_code) or {}
         if comp_code == "PL":
             st.success(
-                "🏴U+E007F **PL Dedicated Tuning Active:** Home Elo Adv `34`, Elo Exp `0.12`, "
+                "🏴 **PL Dedicated Tuning Active:** Home Elo Adv `34`, Elo Exp `0.12`, "
                 "Attack Pow `0.55`, Shrink `0.30`, Blend `0.00`, Warmup `20`, Cal Holdout `20`"
             )
         if saved_comp_cfg:
@@ -3604,6 +3725,22 @@ def main() -> None:
     if goal_filter["status"] == "Skip" and max(p["over25"], p["under25"]) >= active_mod_ou:
         st.warning(f"⚠️ **Goal Line Alert:** {goal_filter['reason']}")
 
+    # B. News Text Briefing with Verdict (Post-ready Burmese summary)
+    news_briefing_md = build_news_text_briefing_with_verdict(
+        home_name=home_name,
+        away_name=away_name,
+        model=model,
+        ratings_data=ratings_data,
+        team_news_summary=team_news_summary,
+        myanmar_bundle=myanmar_bundle,
+        home_tac=home_tac,
+        away_tac=away_tac,
+        min_moderate_1x2_prob=active_mod_1x2,
+        min_strong_prob=min_strong_prob,
+    )
+    st.info(news_briefing_md)
+
+    # C. Detailed Burmese Analysis + Backtest Tier Notes
     analysis_md = build_detailed_burmese_analysis(
         home_name=home_name,
         away_name=away_name,
@@ -3619,6 +3756,29 @@ def main() -> None:
         min_strong_prob=min_strong_prob,
     )
     render_colored_markdown(analysis_md)
+
+    if backtest.get("evaluated", 0) > 0:
+        ana_notes = backtest["analytics"]
+        p_h, p_a = p["home_win"], p["away_win"]
+        if max(p_h, p_a) >= min_strong_prob:
+            key_1x2 = "Strong 1" if p_h >= p_a else "Strong 2"
+        elif max(p_h, p_a) >= active_mod_1x2:
+            key_1x2 = "Moderate 1" if p_h >= p_a else "Moderate 2"
+        else:
+            key_1x2 = None
+
+        p_o, p_u = p["over25"], p["under25"]
+        if max(p_o, p_u) >= min_strong_prob:
+            key_ou = "Strong O" if p_o >= p_u else "Strong U"
+        elif max(p_o, p_u) >= active_mod_ou:
+            key_ou = "Moderate O" if p_o >= p_u else "Moderate U"
+        else:
+            key_ou = None
+
+        if key_1x2:
+            st.caption(build_backtest_tier_note(key_1x2, ana_notes, market="1x2"))
+        if key_ou:
+            st.caption(build_backtest_tier_note(key_ou, ana_notes, market="ou"))
 
     st.divider()
 
