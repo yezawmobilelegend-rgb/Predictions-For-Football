@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 """Professional Football Prediction Dashboard V9.6
-(Auto-Tune Engine + Auto Data Split + Dynamic League Home Advantage + Opponent-Adjusted xG + Point-in-Time Standings Motivation + Auto Dixon-Coles Rho + Floor Whole-Number Myanmar Odds ±30/±60 + Real Line Fit Filters + Separate 1x2 & O/U No-Bet Thresholds + Instant Signal Backtest & ကြေးကိုက်% Lookup)
+(Auto-Tune Engine + Auto Data Split + Dynamic League Home Advantage + Opponent-Adjusted xG + Point-in-Time Standings Motivation + Auto Dixon-Coles Rho + Floor Whole-Number Myanmar Odds ±30/±60 + Real Line Fit Filters + Separate 1x2 & O/U No-Bet Thresholds + Instant Signal Backtest & ကြေးကိုက်% Lookup + Rolling 50/20 Limit Advisor)
 
 Providers:
 - football-data.org v4: fixtures, finished results (Matchday 1+), standings
@@ -1798,9 +1798,9 @@ def predict_match(
     atk_pow = ratings_data.get("attack_power", DEFAULT_ATTACK_POWER)
 
     h_att_idx = clamp((_team_venue_rate(ratings_data["home_gf"].get(h_key, []), league_h_avg) / league_h_avg) ** atk_pow, 0.65, 1.48)
-    a_def_idx = clamp((_team_venue_rate(ratings_data["home_ga"].get(h_key, []), league_a_avg) / league_h_avg) ** atk_pow, 0.65, 1.48)
+    a_def_idx = clamp((_team_venue_rate(ratings_data["home_ga"].get(h_key, []), league_a_avg) / league_a_avg) ** atk_pow, 0.65, 1.48)
     a_att_idx = clamp((_team_venue_rate(ratings_data["away_gf"].get(a_key, []), league_a_avg) / league_a_avg) ** atk_pow, 0.65, 1.48)
-    h_def_idx = clamp((_team_venue_rate(ratings_data["away_ga"].get(a_key, []), league_h_avg) / league_a_avg) ** atk_pow, 0.65, 1.48)
+    h_def_idx = clamp((_team_venue_rate(ratings_data["away_ga"].get(a_key, []), league_h_avg) / league_h_avg) ** atk_pow, 0.65, 1.48)
 
     elo_diff = clamp((h_elo + home_elo_adv) - a_elo, -320.0, 320.0)
     strength_ratio = 10.0 ** (elo_diff / 400.0)
@@ -1982,6 +1982,72 @@ def detect_match_signals(probs: Dict[str, float], min_strong_prob: float, min_mo
     return signals
 
 
+def _window_pct_and_label(flags: List[int], window: int) -> Tuple[Optional[float], str]:
+    total = len(flags)
+    if total == 0:
+        return None, "— (0/0)"
+    sub = flags[-window:] if total >= window else flags
+    hits = int(sum(sub))
+    n = len(sub)
+    pct = hits / n * 100.0
+    suffix = "" if total >= window else " (partial)"
+    return pct, f"{pct:.1f}% ({hits}/{n}){suffix}"
+
+
+def _build_market_limit_advice(
+    market_label: str,
+    overall_pct: Optional[float],
+    last50_pct: Optional[float],
+    last20_pct: Optional[float],
+    total_n: int,
+    current_mod_limit: float,
+    current_strong_limit: float,
+) -> Dict[str, str]:
+    if overall_pct is None or total_n < 10:
+        return {
+            "status": "Moderate",
+            "action": "လက်ရှိ Limit အတိုင်း ထားပါ",
+            "reason": f"{market_label} Backtest နမူနာ နည်းနေသေး၍ (လက်ရှိ {total_n} ပွဲ) Limit မပြောင်းဘဲ စောင့်ကြည့်ပါ။",
+        }
+
+    anchor_pct = last50_pct if (total_n >= 35 and last50_pct is not None) else overall_pct
+    anchor_name = "Last 50" if (total_n >= 35 and last50_pct is not None) else "Historical"
+    gap_50 = (last50_pct - overall_pct) if last50_pct is not None else 0.0
+    gap_20 = (last20_pct - anchor_pct) if last20_pct is not None else 0.0
+
+    mod_up = min(0.62, current_mod_limit + 0.02)
+    mod_dn = max(0.46, current_mod_limit - 0.02)
+    str_up = min(0.75, current_strong_limit + 0.02)
+    str_dn = max(0.56, current_strong_limit - 0.02)
+
+    if last50_pct is not None and total_n >= 35 and last50_pct < 48.0 and gap_50 <= -5.0:
+        return {
+            "status": "Skip",
+            "action": f"No-Bet/Mod +{0.02:.2f} ({mod_up:.2f}) | Strong +{0.02:.2f} ({str_up:.2f})",
+            "reason": f"{anchor_name} ({last50_pct:.1f}%) က Historical ({overall_pct:.1f}%) ထက် {abs(gap_50):.1f} pp ကျနေ၍ Limit တင်းကျပ်ပြီး Real Line Fit ≥ 48% ကို အဓိကထားပါ။",
+        }
+
+    if last20_pct is not None and total_n >= 15 and gap_20 <= -7.0:
+        return {
+            "status": "Moderate",
+            "action": f"Early Warning: No-Bet/Mod {mod_up:.2f} ဖြင့် စမ်းစစ်ပါ",
+            "reason": f"Last 50 ({anchor_pct:.1f}%) ခံနိုင်သေးသော်လည်း Last 20 ({last20_pct:.1f}%) က {abs(gap_20):.1f} pp ကျနေ၍ Stake လျှော့ပြီး No-Bet limit ကို {mod_up:.2f} ဝန်းကျင် တင်သင့်သည်။",
+        }
+
+    if last50_pct is not None and total_n >= 50 and last50_pct >= 58.0 and (last20_pct is None or last20_pct >= 55.0):
+        return {
+            "status": "Strong",
+            "action": f"လက်ရှိ Limit ထိန်းထားပါ (လိုအပ်ပါက Mod {mod_dn:.2f} / Strong {str_dn:.2f})",
+            "reason": f"Last 50 ({last50_pct:.1f}%) နှင့် Last 20 ({last20_pct:.1f}% if last20_pct else '—') တို့ ငြိမ်နေ၍ လက်ရှိ Limit ကို ဆက်သုံးနိုင်သည်။",
+        }
+
+    return {
+        "status": "Moderate",
+        "action": f"လက်ရှိ Limit ({current_mod_limit:.2f} / {current_strong_limit:.2f}) အတိုင်း ထိန်းပါ",
+        "reason": f"Historical {overall_pct:.1f}%၊ Last 50 {f'{last50_pct:.1f}%' if last50_pct is not None else 'မပြည့်သေး'}၊ Last 20 {f'{last20_pct:.1f}%' if last20_pct is not None else '—'} ဖြစ်၍ ကြီးမားသော Limit အပြောင်းအလဲ မလိုသေးပါ။",
+    }
+
+
 def run_auto_backtest(
     finished_matches: List[Dict[str, Any]],
     attack_power: float = DEFAULT_ATTACK_POWER,
@@ -2009,6 +2075,7 @@ def run_auto_backtest(
         "used_holdout": int(calibration_holdout),
         "analytics": {},
         "signal_stats": {},
+        "rolling_summary": {},
         "rows": [],
         "calibrator": {"temperature_1x2": 1.0, "temperature_ou": 1.0, "dixon_coles_rho": DIXON_COLES_RHO, "training_matches": 0.0},
         "calibration": {},
@@ -2245,6 +2312,35 @@ def run_auto_backtest(
         "Moderate U": _pack_signal_stat(mod_u_hits, mod_u_n, mod_u_lf_hits, mod_u_lf_n),
     }
 
+    overall_1x2_pct = (res_hits / n * 100.0) if n > 0 else None
+    overall_ou_pct = (ou_hits / n * 100.0) if n > 0 else None
+    l50_1x2_pct, l50_1x2_txt = _window_pct_and_label(res_flags, 50)
+    l20_1x2_pct, l20_1x2_txt = _window_pct_and_label(res_flags, 20)
+    l50_ou_pct, l50_ou_txt = _window_pct_and_label(ou_flags, 50)
+    l20_ou_pct, l20_ou_txt = _window_pct_and_label(ou_flags, 20)
+
+    rolling_summary = {
+        "n": n,
+        "1x2": {
+            "overall_pct": overall_1x2_pct,
+            "overall_txt": _fmt_rate(_safe_rate(res_hits, n), n, res_hits),
+            "last50_pct": l50_1x2_pct,
+            "last50_txt": l50_1x2_txt,
+            "last20_pct": l20_1x2_pct,
+            "last20_txt": l20_1x2_txt,
+            "advice": _build_market_limit_advice("1×2", overall_1x2_pct, l50_1x2_pct, l20_1x2_pct, n, eff_mod_1x2, min_strong_prob),
+        },
+        "ou": {
+            "overall_pct": overall_ou_pct,
+            "overall_txt": _fmt_rate(_safe_rate(ou_hits, n), n, ou_hits),
+            "last50_pct": l50_ou_pct,
+            "last50_txt": l50_ou_txt,
+            "last20_pct": l20_ou_pct,
+            "last20_txt": l20_ou_txt,
+            "advice": _build_market_limit_advice("O/U", overall_ou_pct, l50_ou_pct, l20_ou_pct, n, eff_mod_ou, min_strong_prob),
+        },
+    }
+
     analytics = {
         "1x2": {
             "Overall 1×2 Hit Rate": _fmt_rate(_safe_rate(res_hits, n), n, res_hits),
@@ -2301,6 +2397,7 @@ def run_auto_backtest(
         "tuned_ou_prob": eff_mod_ou,
         "analytics": analytics,
         "signal_stats": signal_stats,
+        "rolling_summary": rolling_summary,
         "rows": list(reversed(rows)),
         "calibrator": calibrator,
         "calibration": {"ece_1x2": ece1, "ece_ou": eceou, "calibration_matches": len(cal_rows)},
@@ -2568,8 +2665,6 @@ def main() -> None:
     dixon_coles_rho = float(optimized.get("dixon_coles_rho", DIXON_COLES_RHO))
     active_mod_1x2 = float(optimized.get("tuned_1x2_prob", min_moderate_1x2_prob)) if auto_tune_enabled else min_moderate_1x2_prob
     active_mod_ou = float(optimized.get("tuned_ou_prob", min_moderate_ou_prob)) if auto_tune_enabled else min_moderate_ou_prob
-    used_warmup = int(backtest.get("used_warmup", warmup_matches))
-    used_holdout = int(backtest.get("used_holdout", calibration_holdout))
 
     ratings_data = build_ratings_and_xg_stats(finished_raw, attack_power=attack_power, home_elo_advantage=home_elo_adv)
 
@@ -2654,9 +2749,7 @@ def main() -> None:
     value_bets = build_value_bets(model, odds_parsed) if odds_fetched else []
     p = model["probabilities"]
 
-    # -----------------------------
     # Instant Signal Backtest & ကြေးကိုက်% Card Strip
-    # -----------------------------
     active_signals = detect_match_signals(p, min_strong_prob, active_mod_1x2, active_mod_ou)
     st.subheader(f"⚡ {comp_code} Signal Backtest & ကြေးကိုက်% (တစ်ချက်တည်း)")
     if active_signals:
@@ -2740,6 +2833,30 @@ def main() -> None:
         if backtest.get("drift"):
             drift_df = pd.DataFrame(backtest["drift"])
             st.line_chart(drift_df.set_index("Period")[["1X2", "O/U"]])
+
+        # Rolling 50 / 20 Accuracy Table + Limit Adjustment Advisor (right below 1X2 & O/U graph)
+        rs = backtest.get("rolling_summary") or {}
+        if rs.get("1x2") and rs.get("ou"):
+            st.markdown("#### 🧭 Rolling Accuracy (Last 50 / Last 20) & Limit Adjustment Advisor")
+            r_1x2 = rs["1x2"]
+            r_ou = rs["ou"]
+            adv_1x2 = r_1x2["advice"]
+            adv_ou = r_ou["advice"]
+            render_html_table(
+                ["Market", "Historical (Overall)", "Last 50", "Last 20", "Recommended Limit Action"],
+                [
+                    ["1×2", r_1x2["overall_txt"], r_1x2["last50_txt"], r_1x2["last20_txt"], f"{adv_1x2['status']} — {adv_1x2['action']}"],
+                    ["O/U", r_ou["overall_txt"], r_ou["last50_txt"], r_ou["last20_txt"], f"{adv_ou['status']} — {adv_ou['action']}"],
+                ],
+            )
+            render_colored_markdown(
+                "\n".join([
+                    f"* **1×2 အကြံပြုချက်:** {adv_1x2['reason']}",
+                    f"* **O/U အကြံပြုချက်:** {adv_ou['reason']}",
+                    "* **မှတ်ချက်:** Last 50 ကို အဓိက Form အဖြစ် သတ်မှတ်ပြီး Last 20 ကို Early Warning အနေနဲ့ ကြည့်ထားပါသည်။",
+                ])
+            )
+
         if backtest["rows"]:
             bt_cols = list(backtest["rows"][0].keys())
             render_html_table(bt_cols, [[str(r.get(col, "")) for col in bt_cols] for r in backtest["rows"]])
